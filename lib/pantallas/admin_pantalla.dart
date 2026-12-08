@@ -1,335 +1,543 @@
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
-import '../core/colores.dart';
+import '../core/mensajes.dart';
 import '../core/modelos.dart';
 import '../core/roles.dart';
+import '../diseno/tokens.dart';
 import '../servicios/auth_servicio.dart';
 import '../servicios/usuarios_servicio.dart';
-import 'diagnostico_pantalla.dart';
+import '../servicios/ventanas_servicio.dart';
+import '../widgets/ventana_control.dart';
+import 'monitoreo_pantalla.dart';
+import 'perfil_pantalla.dart';
 
+/// Administración desde el teléfono: abrir o cerrar el simulacro, ver las alertas e invitar
+/// o ajustar personas. Lo demás (salas, botones, indicadores, informes) está en el panel web.
 class AdminPantalla extends StatefulWidget {
-  const AdminPantalla({super.key, required this.usuario});
+  const AdminPantalla({
+    super.key,
+    required this.usuario,
+    this.usuarios,
+    this.ventanas,
+  });
   final Usuario usuario;
+  final UsuariosServicio? usuarios;
+  final VentanasServicio? ventanas;
 
   @override
   State<AdminPantalla> createState() => _AdminPantallaState();
 }
 
 class _AdminPantallaState extends State<AdminPantalla> {
-  final _users = UsuariosServicio();
-  final _auth = AuthServicio();
-  final _name = TextEditingController();
-  final _email = TextEditingController();
-  final _password = TextEditingController();
-  String _role = Roles.docente;
-  bool _busy = false;
-  String? _message;
+  late final _users = widget.usuarios ?? UsuariosServicio();
+  late final Stream<List<Usuario>> _lista = _users.listaUsuarios(
+    widget.usuario.sedeId,
+  );
+  String _filtro = '';
 
-  @override
-  void dispose() {
-    _name.dispose();
-    _email.dispose();
-    _password.dispose();
-    super.dispose();
-  }
+  void _avisar(String texto) => ScaffoldMessenger.of(
+    context,
+  ).showSnackBar(SnackBar(content: Text(texto)));
 
-  Future<void> _create() async {
-    if (_name.text.trim().isEmpty ||
-        !_email.text.contains('@') ||
-        _password.text.length < 12) {
-      setState(
-        () => _message =
-            'Completa nombre, correo y una contraseña temporal de al menos 12 caracteres.',
-      );
-      return;
-    }
-    setState(() {
-      _busy = true;
-      _message = null;
-    });
+  Future<void> _accion(Future<void> Function() accion, String hecho) async {
     try {
-      await _users.crearUsuario(
-        nombre: _name.text.trim(),
-        correo: _email.text.trim(),
-        temporaryPassword: _password.text,
-        role: _role,
-      );
-      _name.clear();
-      _email.clear();
-      _password.clear();
-      if (mounted) {
-        setState(
-          () => _message = 'Usuario creado en Auth, claims y Firestore.',
-        );
-      }
+      await accion();
+      _avisar(hecho);
+    } on FirebaseFunctionsException catch (error) {
+      _avisar(mensajeCallable(error));
     } catch (_) {
-      if (mounted) {
-        setState(
-          () => _message =
-              'No fue posible crear el usuario. Revisa los datos y permisos.',
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
+      _avisar('No se pudo completar. Revisa tu conexión.');
     }
   }
 
-  Future<void> _edit(Usuario user) async {
-    final name = TextEditingController(text: user.nombre);
-    var role = user.role;
-    final accepted = await showDialog<bool>(
+  Future<void> _hoja({Usuario? persona}) async {
+    final aviso = await showModalBottomSheet<String>(
       context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: const Text('Editar usuario'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: name,
-                decoration: const InputDecoration(labelText: 'Nombre'),
-              ),
-              const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
-                initialValue: role,
-                items: Roles.todos
-                    .map(
-                      (value) => DropdownMenuItem(
-                        value: value,
-                        child: Text(Roles.etiqueta(value)),
-                      ),
-                    )
-                    .toList(),
-                onChanged: (value) =>
-                    setDialogState(() => role = value ?? role),
-                decoration: const InputDecoration(labelText: 'Rol'),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancelar'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('Guardar'),
-            ),
-          ],
-        ),
-      ),
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => _HojaPersona(servicio: _users, persona: persona),
     );
-    if (accepted == true && name.text.trim().isNotEmpty) {
-      await _users.actualizarUsuario(
-        uid: user.uid,
-        nombre: name.text.trim(),
-        role: role,
-      );
-    }
-    name.dispose();
+    if (aviso != null && mounted) _avisar(aviso);
   }
 
-  Future<void> _delete(Usuario user) async {
-    final accepted = await showDialog<bool>(
+  Future<void> _eliminar(Usuario persona) async {
+    final aceptado = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Eliminar cuenta completa'),
-        content: Text(
-          'Se eliminarán Auth, perfil e instalaciones de ${user.nombre}. Esta acción no se puede deshacer desde la app.',
+        title: Text('¿Eliminar a ${persona.nombre}?'),
+        content: const Text(
+          'Se elimina la cuenta y sus teléfonos registrados. No se puede deshacer. '
+          'Si solo dejará de trabajar un tiempo, mejor desactívala.',
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancelar'),
+            child: const Text('Volver'),
           ),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colores.rojo),
+            style: FilledButton.styleFrom(backgroundColor: Paleta.critico),
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Eliminar definitivamente'),
+            child: const Text('Eliminar cuenta'),
           ),
         ],
       ),
     );
-    if (accepted == true) await _users.eliminarUsuario(user.uid);
+    if (aceptado == true) {
+      await _accion(
+        () => _users.eliminarUsuario(persona.uid),
+        'Cuenta eliminada',
+      );
+    }
+  }
+
+  void _abrir(Widget pantalla) =>
+      Navigator.push(context, MaterialPageRoute(builder: (_) => pantalla));
+
+  @override
+  Widget build(BuildContext context) {
+    final texto = Theme.of(context).textTheme;
+    final esquema = Theme.of(context).colorScheme;
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Administración'),
+        actions: [
+          IconButton(
+            tooltip: 'Perfil y ajustes',
+            onPressed: () => _abrir(PerfilPantalla(usuario: widget.usuario)),
+            icon: const Icon(Icons.account_circle_outlined),
+          ),
+          const SizedBox(width: Espacio.xs),
+        ],
+      ),
+      body: StreamBuilder<List<Usuario>>(
+        stream: _lista,
+        builder: (context, snapshot) {
+          final todas = snapshot.data ?? const <Usuario>[];
+          final filtro = _filtro.trim().toLowerCase();
+          final personas = todas
+              .where(
+                (persona) =>
+                    filtro.isEmpty ||
+                    '${persona.nombre} ${persona.correo} ${Roles.etiqueta(persona.role)}'
+                        .toLowerCase()
+                        .contains(filtro),
+              )
+              .toList();
+          final activas = todas.where((persona) => persona.active).length;
+          return ListView(
+            padding: const EdgeInsets.fromLTRB(
+              Espacio.l,
+              Espacio.s,
+              Espacio.l,
+              Espacio.xxl,
+            ),
+            children: [
+              VentanaControl(
+                sedeId: widget.usuario.sedeId,
+                servicio: widget.ventanas,
+              ),
+              const SizedBox(height: Espacio.m),
+              _Acceso(
+                icono: Icons.notifications_outlined,
+                titulo: 'Alertas de la sede',
+                detalle: 'En curso e historial reciente, solo lectura',
+                onTap: () => _abrir(MonitoreoPantalla(usuario: widget.usuario)),
+              ),
+              const SizedBox(height: Espacio.xl),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Personas', style: texto.titleLarge),
+                        Text(
+                          snapshot.hasData
+                              ? '$activas activas de ${todas.length}'
+                              : 'Cargando…',
+                          style: texto.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                  FilledButton.icon(
+                    key: const ValueKey('admin-invitar'),
+                    onPressed: () => _hoja(),
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(0, 48),
+                    ),
+                    icon: const Icon(Icons.person_add_alt_1),
+                    label: const Text('Invitar'),
+                  ),
+                ],
+              ),
+              if (todas.length > 6) ...[
+                const SizedBox(height: Espacio.m),
+                TextField(
+                  onChanged: (valor) => setState(() => _filtro = valor),
+                  decoration: const InputDecoration(
+                    labelText: 'Buscar por nombre, correo o rol',
+                    prefixIcon: Icon(Icons.search),
+                  ),
+                ),
+              ],
+              const SizedBox(height: Espacio.m),
+              if (snapshot.hasError)
+                Text(
+                  'No se pudieron cargar las personas. Revisa tu conexión.',
+                  style: texto.bodyMedium,
+                )
+              else if (!snapshot.hasData)
+                const Center(child: CircularProgressIndicator())
+              else if (personas.isEmpty)
+                Text('Nadie coincide con «$_filtro».', style: texto.bodyMedium)
+              else
+                Material(
+                  color: esquema.surface,
+                  clipBehavior: Clip.antiAlias,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(Curva.control),
+                    side: BorderSide(color: esquema.outline),
+                  ),
+                  child: Column(
+                    children: [
+                      for (final (indice, persona) in personas.indexed) ...[
+                        if (indice > 0)
+                          Divider(
+                            height: 1,
+                            indent: 72,
+                            color: esquema.outline,
+                          ),
+                        _FilaPersona(
+                          persona: persona,
+                          esYo: persona.uid == widget.usuario.uid,
+                          onTap: persona.uid == widget.usuario.uid
+                              ? null
+                              : () => _hoja(persona: persona),
+                          onActivo: () => _accion(
+                            () => _users.establecerActivo(
+                              persona.uid,
+                              !persona.active,
+                            ),
+                            persona.active
+                                ? '${persona.nombre} ya no puede ingresar'
+                                : '${persona.nombre} puede ingresar de nuevo',
+                          ),
+                          onEliminar: () => _eliminar(persona),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              const SizedBox(height: Espacio.l),
+              Text(
+                'Salas, botones físicos, indicadores e informes de simulacro están en el panel web.',
+                style: texto.bodySmall,
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _Acceso extends StatelessWidget {
+  const _Acceso({
+    required this.icono,
+    required this.titulo,
+    required this.detalle,
+    required this.onTap,
+  });
+  final IconData icono;
+  final String titulo;
+  final String detalle;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final esquema = Theme.of(context).colorScheme;
+    final texto = Theme.of(context).textTheme;
+    return Material(
+      color: esquema.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(Curva.control),
+        side: BorderSide(color: esquema.outline),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(Curva.control),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(Espacio.l),
+          child: Row(
+            children: [
+              Icon(icono),
+              const SizedBox(width: Espacio.m),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(titulo, style: texto.titleMedium),
+                    Text(detalle, style: texto.bodySmall),
+                  ],
+                ),
+              ),
+              Icon(Icons.chevron_right, color: esquema.onSurfaceVariant),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FilaPersona extends StatelessWidget {
+  const _FilaPersona({
+    required this.persona,
+    required this.esYo,
+    required this.onTap,
+    required this.onActivo,
+    required this.onEliminar,
+  });
+  final Usuario persona;
+  final bool esYo;
+  final VoidCallback? onTap;
+  final VoidCallback onActivo;
+  final VoidCallback onEliminar;
+
+  @override
+  Widget build(BuildContext context) {
+    final texto = Theme.of(context).textTheme;
+    final esquema = Theme.of(context).colorScheme;
+    final inicial = persona.nombre.isEmpty
+        ? '?'
+        : persona.nombre.characters.first.toUpperCase();
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(
+          Espacio.l,
+          Espacio.m,
+          Espacio.xs,
+          Espacio.m,
+        ),
+        child: Row(
+          children: [
+            CircleAvatar(
+              radius: 20,
+              backgroundColor: persona.active
+                  ? Paleta.pizarra
+                  : esquema.surfaceContainerHigh,
+              foregroundColor: persona.active
+                  ? Colors.white
+                  : esquema.onSurfaceVariant,
+              child: Text(
+                inicial,
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+            const SizedBox(width: Espacio.l),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    esYo ? '${persona.nombre} (tú)' : persona.nombre,
+                    style: texto.titleSmall?.copyWith(
+                      color: persona.active ? null : esquema.onSurfaceVariant,
+                    ),
+                  ),
+                  Text(
+                    persona.active
+                        ? Roles.etiqueta(persona.role)
+                        : '${Roles.etiqueta(persona.role)}, desactivada',
+                    style: texto.bodySmall,
+                  ),
+                ],
+              ),
+            ),
+            if (esYo)
+              const SizedBox(width: 48)
+            else
+              PopupMenuButton<String>(
+                tooltip: 'Más acciones',
+                onSelected: (accion) {
+                  if (accion == 'activo') onActivo();
+                  if (accion == 'eliminar') onEliminar();
+                },
+                itemBuilder: (_) => [
+                  PopupMenuItem(
+                    value: 'activo',
+                    child: Text(persona.active ? 'Desactivar' : 'Reactivar'),
+                  ),
+                  const PopupMenuItem(
+                    value: 'eliminar',
+                    child: Text('Eliminar cuenta'),
+                  ),
+                ],
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Hoja para invitar a una persona o editar su nombre y rol.
+class _HojaPersona extends StatefulWidget {
+  const _HojaPersona({required this.servicio, this.persona});
+  final UsuariosServicio servicio;
+  final Usuario? persona;
+
+  @override
+  State<_HojaPersona> createState() => _HojaPersonaState();
+}
+
+class _HojaPersonaState extends State<_HojaPersona> {
+  late final _nombre = TextEditingController(text: widget.persona?.nombre);
+  final _correo = TextEditingController();
+  late String _rol = widget.persona?.role ?? Roles.docente;
+  bool _ocupado = false;
+  String? _error;
+
+  bool get _editando => widget.persona != null;
+
+  @override
+  void dispose() {
+    _nombre.dispose();
+    _correo.dispose();
+    super.dispose();
+  }
+
+  Future<void> _guardar() async {
+    final nombre = _nombre.text.trim();
+    final correo = _correo.text.trim();
+    final correoValido = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(correo);
+    if (nombre.isEmpty || (!_editando && !correoValido)) {
+      setState(
+        () => _error = _editando
+            ? 'Escribe el nombre.'
+            : 'Escribe el nombre y un correo válido.',
+      );
+      return;
+    }
+    setState(() {
+      _ocupado = true;
+      _error = null;
+    });
+    try {
+      String aviso;
+      if (_editando) {
+        await widget.servicio.actualizarUsuario(
+          uid: widget.persona!.uid,
+          nombre: nombre,
+          role: _rol,
+        );
+        aviso = 'Cambios guardados';
+      } else {
+        await widget.servicio.crearUsuario(
+          nombre: nombre,
+          correo: correo,
+          role: _rol,
+        );
+        try {
+          await AuthServicio().enviarEnlaceContrasena(correo);
+          aviso = 'Invitación enviada a $correo';
+        } catch (_) {
+          aviso =
+              'Cuenta creada, pero el correo no salió. Reenvía la invitación desde el panel web.';
+        }
+      }
+      if (mounted) Navigator.pop(context, aviso);
+    } on FirebaseFunctionsException catch (error) {
+      if (mounted) setState(() => _error = mensajeCallable(error));
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'No se pudo guardar. Revisa tu conexión.');
+      }
+    } finally {
+      if (mounted) setState(() => _ocupado = false);
+    }
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      backgroundColor: Colores.rojo,
-      foregroundColor: Colors.white,
-      title: const Text('CENTINELA · Administración'),
-      actions: [
-        IconButton(
-          tooltip: 'Diagnóstico',
-          onPressed: () => Navigator.push(
-            context,
-            MaterialPageRoute(
-              builder: (_) => DiagnosticoPantalla(usuario: widget.usuario),
-            ),
+  Widget build(BuildContext context) {
+    final texto = Theme.of(context).textTheme;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        Espacio.l,
+        0,
+        Espacio.l,
+        Espacio.xl + MediaQuery.viewInsetsOf(context).bottom,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            _editando ? 'Editar persona' : 'Invitar persona',
+            style: texto.headlineSmall,
           ),
-          icon: const Icon(Icons.health_and_safety_outlined),
-        ),
-        IconButton(
-          tooltip: 'Cerrar sesión',
-          onPressed: _auth.cerrarSesion,
-          icon: const Icon(Icons.logout),
-        ),
-      ],
-    ),
-    body: ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  'Crear usuario en ${widget.usuario.sedeId}',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _name,
-                  textCapitalization: TextCapitalization.words,
-                  decoration: const InputDecoration(
-                    labelText: 'Nombre',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _email,
-                  keyboardType: TextInputType.emailAddress,
-                  decoration: const InputDecoration(
-                    labelText: 'Correo',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _password,
-                  obscureText: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Contraseña temporal segura',
-                    helperText: '12+ caracteres, mayúscula, minúscula y número',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  initialValue: _role,
-                  decoration: const InputDecoration(
-                    labelText: 'Rol',
-                    border: OutlineInputBorder(),
-                  ),
-                  items: Roles.todos
-                      .map(
-                        (value) => DropdownMenuItem(
-                          value: value,
-                          child: Text(Roles.etiqueta(value)),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: _busy
+          const SizedBox(height: Espacio.xs),
+          Text(
+            _editando
+                ? widget.persona!.correo
+                : 'Le llega un correo para crear su contraseña.',
+            style: texto.bodyMedium,
+          ),
+          const SizedBox(height: Espacio.l),
+          TextField(
+            controller: _nombre,
+            textCapitalization: TextCapitalization.words,
+            textInputAction: TextInputAction.next,
+            decoration: const InputDecoration(labelText: 'Nombre y apellido'),
+          ),
+          if (!_editando) ...[
+            const SizedBox(height: Espacio.m),
+            TextField(
+              controller: _correo,
+              keyboardType: TextInputType.emailAddress,
+              decoration: const InputDecoration(labelText: 'Correo'),
+            ),
+          ],
+          const SizedBox(height: Espacio.l),
+          Text('Rol', style: texto.titleSmall),
+          const SizedBox(height: Espacio.s),
+          Wrap(
+            spacing: Espacio.s,
+            runSpacing: Espacio.xs,
+            children: [
+              for (final rol in Roles.todos)
+                ChoiceChip(
+                  label: Text(Roles.etiqueta(rol)),
+                  selected: _rol == rol,
+                  onSelected: _ocupado
                       ? null
-                      : (value) => setState(() => _role = value ?? _role),
+                      : (_) => setState(() => _rol = rol),
                 ),
-                if (_message != null)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 10),
-                    child: Text(_message!),
-                  ),
-                FilledButton.icon(
-                  onPressed: _busy ? null : _create,
-                  icon: _busy
-                      ? const SizedBox.square(
-                          dimension: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.person_add),
-                  label: const Text('CREAR USUARIO'),
-                ),
-              ],
+            ],
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: Espacio.m),
+            Text(
+              _error!,
+              style: texto.bodyMedium?.copyWith(
+                color: Paleta.critico,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+          const SizedBox(height: Espacio.xl),
+          FilledButton(
+            onPressed: _ocupado ? null : _guardar,
+            child: Text(
+              _ocupado
+                  ? 'Guardando…'
+                  : (_editando ? 'Guardar cambios' : 'Enviar invitación'),
             ),
           ),
-        ),
-        const SizedBox(height: 18),
-        Text(
-          'Usuarios de la sede',
-          style: Theme.of(context).textTheme.titleMedium,
-        ),
-        StreamBuilder<List<Usuario>>(
-          stream: _users.listaUsuarios(widget.usuario.sedeId),
-          builder: (context, snapshot) {
-            if (snapshot.hasError) {
-              return const Padding(
-                padding: EdgeInsets.all(16),
-                child: Text(
-                  'No se pudo cargar. Revisa el índice y los claims.',
-                ),
-              );
-            }
-            if (!snapshot.hasData) {
-              return const Center(child: CircularProgressIndicator());
-            }
-            return Column(
-              children: snapshot.data!
-                  .map(
-                    (user) => Card(
-                      child: ListTile(
-                        leading: CircleAvatar(
-                          child: Text(
-                            user.nombre.isEmpty
-                                ? '?'
-                                : user.nombre[0].toUpperCase(),
-                          ),
-                        ),
-                        title: Text(user.nombre),
-                        subtitle: Text(
-                          '${user.correo}\n${Roles.etiqueta(user.role)} · ${user.active ? 'Activo' : 'Desactivado'}',
-                        ),
-                        isThreeLine: true,
-                        onTap: () => _edit(user),
-                        trailing: user.uid == widget.usuario.uid
-                            ? const Icon(Icons.verified_user)
-                            : PopupMenuButton<String>(
-                                onSelected: (action) async {
-                                  if (action == 'toggle') {
-                                    await _users.establecerActivo(
-                                      user.uid,
-                                      !user.active,
-                                    );
-                                  }
-                                  if (action == 'delete') await _delete(user);
-                                  if (action == 'edit') await _edit(user);
-                                },
-                                itemBuilder: (_) => [
-                                  const PopupMenuItem(
-                                    value: 'edit',
-                                    child: Text('Editar'),
-                                  ),
-                                  PopupMenuItem(
-                                    value: 'toggle',
-                                    child: Text(
-                                      user.active ? 'Desactivar' : 'Reactivar',
-                                    ),
-                                  ),
-                                  const PopupMenuItem(
-                                    value: 'delete',
-                                    child: Text('Eliminar'),
-                                  ),
-                                ],
-                              ),
-                      ),
-                    ),
-                  )
-                  .toList(),
-            );
-          },
-        ),
-      ],
-    ),
-  );
+        ],
+      ),
+    );
+  }
 }

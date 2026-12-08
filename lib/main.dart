@@ -3,16 +3,17 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'core/colores.dart';
+import 'diseno/tema.dart';
 import 'firebase_options.dart';
 import 'pantallas/auth_gate.dart';
 import 'servicios/instalaciones_servicio.dart';
+import 'servicios/intentos_servicio.dart';
 import 'servicios/notificaciones_servicio.dart';
 
 @pragma('vm:entry-point')
 Future<void> manejadorMensajeSegundoPlano(RemoteMessage message) async {
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
-  await mostrarNotificacionDesdePush(message.data);
+  await manejarPush(message.data);
 }
 
 Future<void> main() async {
@@ -30,6 +31,7 @@ Future<void> main() async {
   FirebaseMessaging.onBackgroundMessage(manejadorMensajeSegundoPlano);
   await NotificacionesServicio.instancia.inicializar();
   await InstalacionesServicio.instancia.inicializar();
+  IntentosServicio.instancia.iniciar();
   runApp(const CentinelaApp());
 }
 
@@ -41,12 +43,9 @@ class CentinelaApp extends StatelessWidget {
     title: 'CENTINELA',
     debugShowCheckedModeBanner: false,
     navigatorKey: NotificacionesServicio.instancia.navigatorKey,
-    theme: ThemeData(
-      useMaterial3: true,
-      colorScheme: ColorScheme.fromSeed(seedColor: Colores.rojo),
-      scaffoldBackgroundColor: Colores.fondo,
-      visualDensity: VisualDensity.standard,
-    ),
+    theme: TemaCentinela.claro,
+    darkTheme: TemaCentinela.oscuro,
+    themeMode: ThemeMode.system,
     home: const AuthGate(),
   );
 }

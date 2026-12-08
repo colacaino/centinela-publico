@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  push:
+    branches: [develop, master, staging/validation-v2]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  flutter:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.44.1"
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+
+  functions:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: functions
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: functions/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - name: Reglas y backend en emuladores (proyecto demo)
+        run: npm run test:emulator
+      - name: Escalamiento y vencimiento de punta a punta con Cloud Tasks
+        run: npm run test:e2e
+      - name: Dependencias de producción
+        run: npm run audit:prod
+
+  web-admin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            web-admin/package-lock.json
+            functions/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Dependencias del panel y de las funciones (las usa el emulador)
+        run: |
+          npm ci --prefix web-admin
+          npm ci --prefix functions
+      - run: npm run lint --prefix web-admin
+      - run: npm run typecheck --prefix web-admin
+      - run: npm test --prefix web-admin
+      - name: Export estático (sin configuración, como en un clon limpio)
+        run: npm run build --prefix web-admin
+      - run: npx --prefix web-admin playwright install --with-deps chromium
+      - name: Punta a punta con Playwright contra emuladores
+        run: npm run test:e2e:emuladores --prefix web-admin
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: web-admin/playwright-report
+          retention-days: 7
+
+  firmware:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: firmware/esp32_button
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ runner.os }}-${{ hashFiles('firmware/esp32_button/platformio.ini') }}
+      - run: pip install platformio
+      - name: Compilar con la configuración de ejemplo (sin secretos)
+        run: |
+          cp include/config.example.h include/config.h
+          pio run

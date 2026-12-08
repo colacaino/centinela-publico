@@ -1,0 +1,45 @@
+{
+  "name": "centinela-web-admin",
+  "private": true,
+  "description": "Panel web de administración de CENTINELA (HU-11)",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "next dev --port 3000",
+    "dev:emuladores": "cross-env NEXT_PUBLIC_USE_EMULATORS=true next dev --port 3000",
+    "build": "next build",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "test:e2e:emuladores": "cd .. && npx --yes firebase-tools@15.28.1 emulators:exec --project demo-centinela --only auth,firestore,functions,tasks \"npm --prefix web-admin run test:e2e\"",
+    "build:emuladores": "cross-env NEXT_PUBLIC_USE_EMULATORS=true next build",
+    "serve:out": "node e2e/serve.mjs out"
+  },
+  "dependencies": {
+    "firebase": "13.2.0",
+    "next": "16.4.5",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.0",
+    "@playwright/test": "1.65.0",
+    "@testing-library/jest-dom": "7.0.1",
+    "@testing-library/react": "16.3.3",
+    "@testing-library/user-event": "14.6.8",
+    "@types/node": "24.19.2",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.2.1",
+    "cross-env": "10.1.0",
+    "eslint": "9.39.5",
+    "eslint-config-next": "16.4.5",
+    "firebase-admin": "14.5.0",
+    "jsdom": "31.0.0",
+    "typescript": "5.9.3",
+    "vite": "8.3.6",
+    "vitest": "5.1.0"
+  }
+}

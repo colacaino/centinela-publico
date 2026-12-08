@@ -1,95 +1,149 @@
 import 'package:flutter/material.dart';
-import '../core/colores.dart';
 import '../core/modelos.dart';
 import '../core/roles.dart';
-import '../servicios/auth_servicio.dart';
+import '../diseno/componentes.dart';
+import '../diseno/tokens.dart';
+import '../servicios/encuesta_servicio.dart';
 import '../servicios/incidentes_servicio.dart';
-import 'diagnostico_pantalla.dart';
+import 'detalle_alerta_pantalla.dart';
+import 'encuesta_pantalla.dart';
+import 'perfil_pantalla.dart';
 
-class MonitoreoPantalla extends StatelessWidget {
-  const MonitoreoPantalla({super.key, required this.usuario});
+/// Alertas que el rol puede ver (HU-04). El admin solo consulta (decisión J3).
+class MonitoreoPantalla extends StatefulWidget {
+  const MonitoreoPantalla({
+    super.key,
+    required this.usuario,
+    this.servicio,
+    this.encuesta,
+  });
   final Usuario usuario;
+  final IncidentesServicio? servicio;
+  final EncuestaServicio? encuesta;
+
+  @override
+  State<MonitoreoPantalla> createState() => _MonitoreoPantallaState();
+}
+
+class _MonitoreoPantallaState extends State<MonitoreoPantalla> {
+  late final _incidents = widget.servicio ?? IncidentesServicio();
+  late final Stream<List<Incidente>> _alertas = _incidents.paraReceptor(
+    widget.usuario,
+  );
+  bool _soloActivas = true;
+
+  bool get _soloConsulta => widget.usuario.role == Roles.admin;
 
   @override
   Widget build(BuildContext context) {
-    final auth = AuthServicio();
-    final incidents = IncidentesServicio();
+    final texto = Theme.of(context).textTheme;
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: Colores.rojo,
-        foregroundColor: Colors.white,
-        title: Text('CENTINELA · ${Roles.etiqueta(usuario.role)}'),
-        actions: [
-          IconButton(
-            tooltip: 'Diagnóstico',
-            onPressed: () => Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => DiagnosticoPantalla(usuario: usuario),
-              ),
-            ),
-            icon: const Icon(Icons.health_and_safety_outlined),
-          ),
-          IconButton(
-            tooltip: 'Cerrar sesión',
-            onPressed: auth.cerrarSesion,
-            icon: const Icon(Icons.logout),
-          ),
-        ],
+        title: Text(_soloConsulta ? 'Alertas de la sede' : 'Alertas'),
+        actions: _soloConsulta
+            ? null
+            : [
+                IconButton(
+                  tooltip: 'Perfil y ajustes',
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => PerfilPantalla(usuario: widget.usuario),
+                    ),
+                  ),
+                  icon: const Icon(Icons.account_circle_outlined),
+                ),
+                const SizedBox(width: Espacio.xs),
+              ],
       ),
       body: StreamBuilder<List<Incidente>>(
-        stream: incidents.paraReceptor(usuario),
+        stream: _alertas,
         builder: (context, snapshot) {
           if (snapshot.hasError) {
-            return const Center(
-              child: Padding(
-                padding: EdgeInsets.all(24),
-                child: Text(
-                  'No se pudo consultar. Verifica claims, índices y conexión.',
-                ),
-              ),
+            return const _Vacio(
+              icono: Icons.cloud_off,
+              titulo: 'No se pudieron cargar las alertas',
+              detalle:
+                  'Revisa tu conexión. Si recibes una alerta, igual sonará.',
             );
           }
           if (!snapshot.hasData) {
             return const Center(child: CircularProgressIndicator());
           }
-          final values = snapshot.data!;
-          if (values.isEmpty) {
-            return const Center(
-              child: Text('No hay incidentes visibles para este rol.'),
-            );
-          }
-          return ListView.separated(
-            padding: const EdgeInsets.all(12),
-            itemCount: values.length,
-            separatorBuilder: (_, _) => const SizedBox(height: 8),
-            itemBuilder: (context, index) {
-              final incident = values[index];
-              return Card(
-                child: ListTile(
-                  leading: CircleAvatar(
-                    backgroundColor: Colores.porNivel(incident.nivel),
-                    foregroundColor: Colors.white,
-                    child: Text(
-                      incident.nivel,
-                      style: const TextStyle(fontWeight: FontWeight.bold),
+          final todas = snapshot.data!;
+          final activas = todas
+              .where(
+                (item) =>
+                    item.estado.pendiente ||
+                    item.estado == EstadoIncidente.acknowledged,
+              )
+              .toList();
+          final valores = _soloActivas ? activas : todas;
+          return ListView(
+            padding: const EdgeInsets.fromLTRB(
+              Espacio.l,
+              Espacio.s,
+              Espacio.l,
+              Espacio.xxl,
+            ),
+            children: [
+              SegmentedButton<bool>(
+                segments: [
+                  ButtonSegment(
+                    value: true,
+                    label: Text('Activas (${activas.length})'),
+                  ),
+                  ButtonSegment(
+                    value: false,
+                    label: Text('Historial (${todas.length})'),
+                  ),
+                ],
+                selected: {_soloActivas},
+                showSelectedIcon: false,
+                onSelectionChanged: (value) =>
+                    setState(() => _soloActivas = value.first),
+              ),
+              const SizedBox(height: Espacio.l),
+              if (valores.isEmpty)
+                _Vacio(
+                  icono: Icons.check_circle_outline,
+                  titulo: _soloActivas ? 'Todo en calma' : 'Aún no hay alertas',
+                  detalle: _soloActivas
+                      ? 'Cuando alguien pida apoyo, sonará la alarma y aparecerá aquí.'
+                      : 'Las alertas de los simulacros quedarán registradas aquí.',
+                )
+              else
+                for (final incidente in valores) ...[
+                  TarjetaAlerta(
+                    incidente: incidente,
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => DetalleAlertaPantalla(
+                          incidente: incidente,
+                          usuario: widget.usuario,
+                          servicio: widget.servicio,
+                        ),
+                      ),
                     ),
                   ),
-                  title: Text(
-                    '${incident.simulacro ? 'SIMULACRO · ' : ''}${incident.etiqueta}',
-                  ),
-                  subtitle: Text(
-                    '${incident.salaNombre}\n${incident.nombreEmisor} · ${incident.horaTexto}\nEstado: ${incident.estado.etiqueta}',
-                  ),
-                  isThreeLine: true,
-                  trailing: _IncidentAction(
-                    incident: incident,
-                    service: incidents,
-                    user: usuario,
+                  const SizedBox(height: Espacio.s),
+                ],
+              if (valores.isNotEmpty && !_soloActivas)
+                Padding(
+                  padding: const EdgeInsets.only(top: Espacio.s),
+                  child: Text(
+                    'Se muestran las últimas 50. El historial completo está en el panel web.',
+                    textAlign: TextAlign.center,
+                    style: texto.bodySmall,
                   ),
                 ),
-              );
-            },
+              // HU-26: después de las alertas, nunca encima de una que esté sonando.
+              if (!_soloConsulta) ...[
+                const SizedBox(height: Espacio.xl),
+                EncuestaAviso(servicio: widget.encuesta),
+              ],
+            ],
           );
         },
       ),
@@ -97,71 +151,121 @@ class MonitoreoPantalla extends StatelessWidget {
   }
 }
 
-class _IncidentAction extends StatefulWidget {
-  const _IncidentAction({
-    required this.incident,
-    required this.service,
-    required this.user,
+/// Una alerta en la lista: la franja con el color del nivel, la sala como letrero y el
+/// estado con su señal.
+class TarjetaAlerta extends StatelessWidget {
+  const TarjetaAlerta({
+    super.key,
+    required this.incidente,
+    required this.onTap,
   });
-  final Incidente incident;
-  final IncidentesServicio service;
-  final Usuario user;
-  @override
-  State<_IncidentAction> createState() => _IncidentActionState();
-}
-
-class _IncidentActionState extends State<_IncidentAction> {
-  bool _busy = false;
-
-  Future<void> _run(Future<void> Function() operation) async {
-    setState(() => _busy = true);
-    try {
-      await operation();
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'La operación no fue aceptada; el estado pudo cambiar.',
-            ),
-          ),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
+  final Incidente incidente;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    if (_busy) {
-      return const SizedBox.square(
-        dimension: 24,
-        child: CircularProgressIndicator(strokeWidth: 2),
-      );
-    }
-    if ([
-          EstadoIncidente.created,
-          EstadoIncidente.notified,
-        ].contains(widget.incident.estado) &&
-        widget.incident.vigente) {
-      return IconButton(
-        tooltip: 'Reconocer',
-        onPressed: () =>
-            _run(() => widget.service.reconocer(widget.incident.id)),
-        icon: const Icon(Icons.pan_tool_alt, color: Colores.rojo),
-      );
-    }
-    if (widget.incident.estado == EstadoIncidente.acknowledged &&
-        (widget.incident.acknowledgedBy == widget.user.uid ||
-            widget.user.role == Roles.admin)) {
-      return IconButton(
-        tooltip: 'Marcar resuelto',
-        onPressed: () =>
-            _run(() => widget.service.resolver(widget.incident.id)),
-        icon: const Icon(Icons.check_circle_outline, color: Colors.green),
-      );
-    }
-    return const SizedBox.shrink();
+    final nivel = Nivel.desde(incidente.nivelEfectivo);
+    final texto = Theme.of(context).textTheme;
+    final esquema = Theme.of(context).colorScheme;
+    final apagada = incidente.estado.terminal;
+    return Material(
+      color: esquema.surface,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(Curva.placa),
+        side: BorderSide(color: esquema.outline),
+      ),
+      child: InkWell(
+        onTap: onTap,
+        child: IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                width: 8,
+                color: apagada ? esquema.outline : nivel.color,
+              ),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.all(Espacio.l),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '${nivel.etiqueta}, ${incidente.horaTexto}',
+                              style: texto.labelMedium,
+                            ),
+                          ),
+                          EstadoAlerta(estado: incidente.estado, nivel: nivel),
+                        ],
+                      ),
+                      const SizedBox(height: Espacio.xs),
+                      PlacaSala(
+                        nombre: incidente.salaNombre,
+                        tamano: PlacaTamano.compacta,
+                        color: apagada ? esquema.onSurfaceVariant : null,
+                      ),
+                      const SizedBox(height: Espacio.xs),
+                      Text(
+                        incidente.textoAtiende ??
+                            (incidente.origen == 'dispositivo'
+                                ? 'Desde el botón físico'
+                                : 'Envía ${incidente.nombreEmisor}'),
+                        style: texto.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.only(right: Espacio.s),
+                child: Icon(
+                  Icons.chevron_right,
+                  color: esquema.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Vacio extends StatelessWidget {
+  const _Vacio({
+    required this.icono,
+    required this.titulo,
+    required this.detalle,
+  });
+  final IconData icono;
+  final String titulo;
+  final String detalle;
+
+  @override
+  Widget build(BuildContext context) {
+    final texto = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: Espacio.xl,
+        vertical: Espacio.xxxl,
+      ),
+      child: Column(
+        children: [
+          Icon(
+            icono,
+            size: 48,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+          const SizedBox(height: Espacio.m),
+          Text(titulo, style: texto.headlineSmall, textAlign: TextAlign.center),
+          const SizedBox(height: Espacio.xs),
+          Text(detalle, style: texto.bodyMedium, textAlign: TextAlign.center),
+        ],
+      ),
+    );
   }
 }

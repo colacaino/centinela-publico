@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -25,6 +26,24 @@ const AndroidNotificationChannel canalAlertas = AndroidNotificationChannel(
   audioAttributesUsage: AudioAttributesUsage.alarm,
 );
 
+// Avisos informativos: se ven en la bandeja, sin alarma.
+const AndroidNotificationChannel canalAvisos = AndroidNotificationChannel(
+  'avisos_centinela',
+  'Avisos CENTINELA',
+  description: 'Cancelaciones, vencimientos e intentos no entregados',
+  importance: Importance.high,
+);
+
+NotificationDetails _detallesAviso() => NotificationDetails(
+  android: AndroidNotificationDetails(
+    canalAvisos.id,
+    canalAvisos.name,
+    channelDescription: canalAvisos.description,
+    importance: Importance.high,
+    priority: Priority.high,
+  ),
+);
+
 AndroidNotificationDetails _androidDetails() => AndroidNotificationDetails(
   canalAlertas.id,
   canalAlertas.name,
@@ -38,8 +57,12 @@ AndroidNotificationDetails _androidDetails() => AndroidNotificationDetails(
   audioAttributesUsage: AudioAttributesUsage.alarm,
   enableVibration: true,
   vibrationPattern: Int64List.fromList([0, 800, 400, 800, 400]),
+  // FLAG_INSISTENT (4): con la app cerrada, el sonido se repite hasta que se abra o se
+  // descarte la notificación, en vez de sonar una sola vez.
+  additionalFlags: Int32List.fromList(const [4]),
   visibility: NotificationVisibility.public,
   autoCancel: true,
+  color: Color(0xFFC8102E),
 );
 
 Future<Incidente?> _fetchAuthorizedIncident(String incidentId) async {
@@ -64,7 +87,9 @@ Future<void> mostrarNotificacionDesdePush(Map<String, dynamic> data) async {
   await TelemetriaServicio.instancia.registrarRecepcion(incidentId);
   if (await _fetchAuthorizedIncident(incidentId) == null) return;
   final plugin = FlutterLocalNotificationsPlugin();
-  const initialization = AndroidInitializationSettings('@mipmap/ic_launcher');
+  const initialization = AndroidInitializationSettings(
+    '@drawable/ic_notificacion',
+  );
   await plugin.initialize(
     settings: const InitializationSettings(android: initialization),
   );
@@ -83,6 +108,68 @@ Future<void> mostrarNotificacionDesdePush(Map<String, dynamic> data) async {
   await TelemetriaServicio.instancia.registrarNotificacionPresentada(
     incidentId,
   );
+  await TelemetriaServicio.instancia.informarPresentacion(
+    incidentId,
+    'notificacion',
+  );
+}
+
+Future<FlutterLocalNotificationsPlugin> _pluginAvisos() async {
+  final plugin = FlutterLocalNotificationsPlugin();
+  const initialization = AndroidInitializationSettings(
+    '@drawable/ic_notificacion',
+  );
+  await plugin.initialize(
+    settings: const InitializationSettings(android: initialization),
+  );
+  await plugin
+      .resolvePlatformSpecificImplementation<
+        AndroidFlutterLocalNotificationsPlugin
+      >()
+      ?.createNotificationChannel(canalAvisos);
+  return plugin;
+}
+
+// HU-24: reemplaza la alarma por un aviso de que la alerta ya no está activa.
+Future<void> _mostrarCierre(Map<String, dynamic> data) async {
+  final incidentId = data['incidentId']?.toString() ?? '';
+  if (incidentId.isEmpty) return;
+  final plugin = await _pluginAvisos();
+  await plugin.cancel(id: notificationId(incidentId));
+  await plugin.show(
+    id: notificationId(incidentId),
+    title: data['titulo']?.toString() ?? 'Alerta cerrada',
+    body: data['cuerpo']?.toString() ?? '',
+    notificationDetails: _detallesAviso(),
+  );
+}
+
+Future<void> _mostrarAviso(Map<String, dynamic> data) async {
+  final clave =
+      data['incidentId']?.toString() ??
+      '${data['type']}-${DateTime.now().millisecondsSinceEpoch}';
+  final plugin = await _pluginAvisos();
+  await plugin.show(
+    id: notificationId('aviso-$clave'),
+    title: data['titulo']?.toString() ?? 'Aviso CENTINELA',
+    body: data['cuerpo']?.toString() ?? '',
+    notificationDetails: _detallesAviso(),
+  );
+}
+
+/// Punto de entrada único de los push, con la app abierta o en segundo plano.
+@pragma('vm:entry-point')
+Future<void> manejarPush(Map<String, dynamic> data) async {
+  switch (clasificarPush(data)) {
+    case TipoPush.alarma:
+      await mostrarNotificacionDesdePush(data);
+    case TipoPush.cierre:
+      await _mostrarCierre(data);
+    case TipoPush.aviso:
+      await _mostrarAviso(data);
+    case TipoPush.ignorar:
+      break;
+  }
 }
 
 class NotificacionesServicio {
@@ -111,7 +198,9 @@ class NotificacionesServicio {
       badge: true,
       sound: true,
     );
-    const initialization = AndroidInitializationSettings('@mipmap/ic_launcher');
+    const initialization = AndroidInitializationSettings(
+      '@drawable/ic_notificacion',
+    );
     await _local.initialize(
       settings: const InitializationSettings(android: initialization),
       onDidReceiveNotificationResponse: (response) {
@@ -119,7 +208,7 @@ class NotificacionesServicio {
         if (payload == null) return;
         final value = jsonDecode(payload);
         if (value is Map && value['incidentId'] != null) {
-          procesarId(value['incidentId'].toString());
+          procesarId(value['incidentId'].toString(), repetir: true);
         }
       },
     );
@@ -128,16 +217,24 @@ class NotificacionesServicio {
           AndroidFlutterLocalNotificationsPlugin
         >();
     await android?.createNotificationChannel(canalAlertas);
+    await android?.createNotificationChannel(canalAvisos);
     await android?.requestNotificationsPermission();
 
     FirebaseMessaging.onMessage.listen((message) async {
-      if (!pushVigente(message.data)) return;
-      await mostrarNotificacionDesdePush(message.data);
-      await procesarId(message.data['incidentId'].toString());
+      await manejarPush(message.data);
+      if (clasificarPush(message.data) != TipoPush.alarma ||
+          !pushVigente(message.data)) {
+        return;
+      }
+      // Un escalamiento repite el aviso aunque ya se haya visto la alerta.
+      await procesarId(
+        message.data['incidentId'].toString(),
+        repetir: message.data['type'] == 'INCIDENT_ESCALATED',
+      );
     });
     FirebaseMessaging.onMessageOpenedApp.listen((message) {
       final id = message.data['incidentId']?.toString();
-      if (id != null) procesarId(id);
+      if (id != null) procesarId(id, repetir: true);
     });
 
     final launch = await _local.getNotificationAppLaunchDetails();
@@ -152,7 +249,8 @@ class NotificacionesServicio {
     }
   }
 
-  Future<void> procesarId(String incidentId) async {
+  Future<void> procesarId(String incidentId, {bool repetir = false}) async {
+    if (repetir) _processed.remove(incidentId);
     final incident = await _incidents.obtenerVigente(incidentId);
     if (incident != null) await procesarIncidente(incident);
   }
@@ -187,6 +285,12 @@ class NotificacionesServicio {
       if (latest != null) {
         await TelemetriaServicio.instancia.registrarAlarmaPresentada(
           incident.id,
+        );
+        unawaited(
+          TelemetriaServicio.instancia.informarPresentacion(
+            incident.id,
+            'alarma',
+          ),
         );
         await navigator.push(
           MaterialPageRoute(

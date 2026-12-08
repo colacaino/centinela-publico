@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- La señal de CENTINELA: punto rojo con su halo, como el LED del botón físico. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="96dp" android:height="96dp" android:viewportWidth="96" android:viewportHeight="96">
+    <path android:fillColor="#1FC8102E" android:pathData="M48,48m-38,0a38,38 0,1 1,76 0a38,38 0,1 1,-76 0"/>
+    <path android:fillColor="#47C8102E" android:pathData="M48,48m-28,0a28,28 0,1 1,56 0a28,28 0,1 1,-56 0"/>
+    <path android:fillColor="#FFC8102E" android:pathData="M48,48m-16,0a16,16 0,1 1,32 0a16,16 0,1 1,-32 0"/>
+</vector>

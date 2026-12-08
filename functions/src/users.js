@@ -1,11 +1,14 @@
 "use strict";
 
+const crypto = require("node:crypto");
 const {getAuth} = require("firebase-admin/auth");
 const {getFirestore, Timestamp} = require("firebase-admin/firestore");
 const {HttpsError} = require("firebase-functions/v2/https");
 const logger = require("firebase-functions/logger");
 const {ROLES} = require("./constants");
-const {principal, requireSameSite} = require("./authz");
+const {principal, protectSystemAccount, requireSameSite} = require("./authz");
+const {writeAudit} = require("./audit");
+const {loadSiteConfig} = require("./config");
 const {requiredString, safeId, email} = require("./validation");
 
 function validateRole(value) {
@@ -28,6 +31,14 @@ function password(value) {
   return result;
 }
 
+async function claimsOf(uid) {
+  try {
+    return (await getAuth().getUser(uid)).customClaims || {};
+  } catch {
+    return {};
+  }
+}
+
 async function targetProfile(db, uid) {
   const ref = db.collection("usuarios").doc(uid);
   const snapshot = await ref.get();
@@ -35,13 +46,34 @@ async function targetProfile(db, uid) {
   return {ref, data: snapshot.data()};
 }
 
+// Los claims se reescriben completos: teamAdmin (decisión J4) no debe perderse.
+async function claimsFor(uid, claims) {
+  const current = (await getAuth().getUser(uid)).customClaims || {};
+  return current.teamAdmin === true ? {...claims, teamAdmin: true} : claims;
+}
+
+// Clave inicial de una invitación: aleatoria, nunca se muestra ni se guarda. El usuario
+// define la suya con el enlace del correo, lo que además prueba que el correo es suyo.
+function invitationPassword() {
+  return `${crypto.randomBytes(32).toString("base64url")}Aa1`;
+}
+
+// HU-02 y HU-21. Sin temporaryPassword es una invitación: la app o el panel envían luego el
+// correo de Firebase para definir la contraseña. Con temporaryPassword se mantiene el flujo
+// anterior de clave temporal (mustChangePassword).
 async function createUser(request) {
   const actor = principal(request, ["admin"]);
-  const data = request.data || {};
+  return createAccount(actor, actor.siteId, request.data || {});
+}
+
+// Crea la cuenta en una sede. La usa el admin de la sede (su propia sede) y el super admin
+// del proveedor al registrar una sede nueva con su primer administrador.
+async function createAccount(actor, siteId, data) {
   const normalizedEmail = email(data.email);
   const displayName = requiredString(data.nombre, "nombre", 120);
   const role = validateRole(data.role);
-  const temporaryPassword = password(data.temporaryPassword);
+  const invitation = data.temporaryPassword === undefined || data.temporaryPassword === null || data.temporaryPassword === "";
+  const temporaryPassword = invitation ? invitationPassword() : password(data.temporaryPassword);
   const auth = getAuth();
   const db = getFirestore();
   let created = null;
@@ -53,22 +85,32 @@ async function createUser(request) {
       disabled: false,
       emailVerified: false,
     });
-    const claims = {role, sedeId: actor.siteId, active: true, mustChangePassword: true};
+    const claims = {role, sedeId: siteId, active: true, mustChangePassword: !invitation};
     await auth.setCustomUserClaims(created.uid, claims);
-    await db.collection("usuarios").doc(created.uid).create({
+    const config = await loadSiteConfig(db, siteId);
+    const batch = db.batch();
+    batch.create(db.collection("usuarios").doc(created.uid), {
       schemaVersion: 2,
       email: normalizedEmail,
       nombre: displayName,
       role,
-      sedeId: actor.siteId,
+      sedeId: siteId,
       active: true,
-      mustChangePassword: true,
+      mustChangePassword: !invitation,
+      invitacion: invitation,
       createdAt: Timestamp.now(),
       createdBy: actor.uid,
       updatedAt: Timestamp.now(),
     });
-    logger.info("user_created", {actorUid: actor.uid, targetUid: created.uid, siteId: actor.siteId, role});
-    return {uid: created.uid};
+    writeAudit(batch, db, actor, config, {
+      accion: "USUARIO_CREADO",
+      objetivoTipo: "usuario",
+      objetivoId: created.uid,
+      detalle: {role, invitacion: invitation},
+    });
+    await batch.commit();
+    logger.info("user_created", {actorUid: actor.uid, targetUid: created.uid, siteId: siteId, role, invitation});
+    return {uid: created.uid, invitacion: invitation, email: normalizedEmail};
   } catch (error) {
     if (created) {
       try {
@@ -95,14 +137,28 @@ async function updateUser(request) {
   const db = getFirestore();
   const target = await targetProfile(db, uid);
   requireSameSite(actor, target.data);
+  protectSystemAccount(actor, target.data, await claimsOf(uid));
   await getAuth().updateUser(uid, {displayName});
-  await getAuth().setCustomUserClaims(uid, {
+  await getAuth().setCustomUserClaims(uid, await claimsFor(uid, {
     role,
     sedeId: actor.siteId,
     active: target.data.active === true,
     mustChangePassword: target.data.mustChangePassword === true,
+  }));
+  // R-2: el fan-out filtra por instalaciones.role, que debe seguir al rol del usuario.
+  const now = Timestamp.now();
+  const installations = await target.ref.collection("instalaciones").get();
+  const config = await loadSiteConfig(db, actor.siteId);
+  const batch = db.batch();
+  batch.update(target.ref, {nombre: displayName, role, updatedAt: now, updatedBy: actor.uid});
+  installations.docs.forEach((installation) => batch.update(installation.ref, {role, updatedAt: now}));
+  writeAudit(batch, db, actor, config, {
+    accion: "USUARIO_EDITADO",
+    objetivoTipo: "usuario",
+    objetivoId: uid,
+    detalle: {rolAnterior: target.data.role || null, role},
   });
-  await target.ref.update({nombre: displayName, role, updatedAt: Timestamp.now(), updatedBy: actor.uid});
+  await batch.commit();
   await getAuth().revokeRefreshTokens(uid);
   logger.info("user_updated", {actorUid: actor.uid, targetUid: uid, siteId: actor.siteId, role});
   return {uid};
@@ -119,14 +175,31 @@ async function setUserActive(request) {
   const db = getFirestore();
   const target = await targetProfile(db, uid);
   requireSameSite(actor, target.data);
+  protectSystemAccount(actor, target.data, await claimsOf(uid));
   await getAuth().updateUser(uid, {disabled: !active});
-  await getAuth().setCustomUserClaims(uid, {
+  await getAuth().setCustomUserClaims(uid, await claimsFor(uid, {
     role: target.data.role,
     sedeId: actor.siteId,
     active,
     mustChangePassword: target.data.mustChangePassword === true,
+  }));
+  const now = Timestamp.now();
+  const config = await loadSiteConfig(db, actor.siteId);
+  const batch = db.batch();
+  batch.update(target.ref, {active, updatedAt: now, updatedBy: actor.uid});
+  if (!active) {
+    // R-2: una cuenta desactivada no debe seguir recibiendo pushes.
+    const installations = await target.ref.collection("instalaciones").get();
+    installations.docs.forEach((installation) => {
+      batch.update(installation.ref, {active: false, fcmToken: null, updatedAt: now});
+    });
+  }
+  writeAudit(batch, db, actor, config, {
+    accion: active ? "USUARIO_REACTIVADO" : "USUARIO_DESACTIVADO",
+    objetivoTipo: "usuario",
+    objetivoId: uid,
   });
-  await target.ref.update({active, updatedAt: Timestamp.now(), updatedBy: actor.uid});
+  await batch.commit();
   await getAuth().revokeRefreshTokens(uid);
   logger.info("user_activation_changed", {actorUid: actor.uid, targetUid: uid, siteId: actor.siteId, active});
   return {uid, active};
@@ -146,10 +219,69 @@ async function deleteUser(request) {
   const db = getFirestore();
   const target = await targetProfile(db, uid);
   requireSameSite(actor, target.data);
-  await getAuth().deleteUser(uid);
-  await db.recursiveDelete(target.ref);
+  protectSystemAccount(actor, target.data, await claimsOf(uid));
+  // R-12: se deshabilita primero, que es reversible. Si algo falla, se restaura todo.
+  const auth = getAuth();
+  const installations = await target.ref.collection("instalaciones").get();
+  const wasDisabled = (await auth.getUser(uid)).disabled === true;
+  await auth.updateUser(uid, {disabled: true});
+  try {
+    await db.recursiveDelete(target.ref);
+    await auth.deleteUser(uid);
+  } catch (error) {
+    const restore = db.batch();
+    restore.set(target.ref, target.data);
+    installations.docs.forEach((installation) => restore.set(installation.ref, installation.data()));
+    await restore.commit();
+    await auth.updateUser(uid, {disabled: wasDisabled});
+    logger.error("user_delete_compensated", {actorUid: actor.uid, targetUid: uid, code: error.code});
+    throw new HttpsError("internal", "No fue posible eliminar la cuenta; se restauró su estado anterior.");
+  }
+  const batch = db.batch();
+  writeAudit(batch, db, actor, await loadSiteConfig(db, actor.siteId), {
+    accion: "USUARIO_ELIMINADO",
+    objetivoTipo: "usuario",
+    objetivoId: uid,
+    detalle: {role: target.data.role || null},
+  });
+  await batch.commit();
   logger.info("user_deleted", {actorUid: actor.uid, targetUid: uid, siteId: actor.siteId});
   return {uid, deleted: true};
+}
+
+// HU-02: el panel reenvía una clave temporal. La cuenta vuelve a exigir cambiarla y se
+// cierran sus sesiones abiertas.
+async function resetTemporaryPassword(request) {
+  const actor = principal(request, ["admin"]);
+  const data = request.data || {};
+  const uid = safeId(data.uid, "uid");
+  if (uid === actor.uid) {
+    throw new HttpsError("failed-precondition", "Para tu propia cuenta usa el cambio de contraseña.");
+  }
+  const temporaryPassword = password(data.temporaryPassword);
+  const db = getFirestore();
+  const target = await targetProfile(db, uid);
+  requireSameSite(actor, target.data);
+  protectSystemAccount(actor, target.data, await claimsOf(uid));
+  await getAuth().updateUser(uid, {password: temporaryPassword});
+  await getAuth().setCustomUserClaims(uid, await claimsFor(uid, {
+    role: target.data.role,
+    sedeId: actor.siteId,
+    active: target.data.active === true,
+    mustChangePassword: true,
+  }));
+  const config = await loadSiteConfig(db, actor.siteId);
+  const batch = db.batch();
+  batch.update(target.ref, {mustChangePassword: true, updatedAt: Timestamp.now(), updatedBy: actor.uid});
+  writeAudit(batch, db, actor, config, {
+    accion: "USUARIO_CLAVE_RESTABLECIDA",
+    objetivoTipo: "usuario",
+    objetivoId: uid,
+  });
+  await batch.commit();
+  await getAuth().revokeRefreshTokens(uid);
+  logger.info("user_password_reset", {actorUid: actor.uid, targetUid: uid, siteId: actor.siteId});
+  return {uid, mustChangePassword: true};
 }
 
 async function changeInitialPassword(request) {
@@ -167,12 +299,12 @@ async function changeInitialPassword(request) {
     throw new HttpsError("permission-denied", "El perfil no coincide con la sesión.");
   }
   await getAuth().updateUser(uid, {password: newPassword});
-  await getAuth().setCustomUserClaims(uid, {
+  await getAuth().setCustomUserClaims(uid, await claimsFor(uid, {
     role: token.role,
     sedeId: token.sedeId,
     active: true,
     mustChangePassword: false,
-  });
+  }));
   await target.ref.update({
     mustChangePassword: false,
     passwordChangedAt: Timestamp.now(),
@@ -185,10 +317,13 @@ async function changeInitialPassword(request) {
 
 module.exports = {
   createUser,
+  createAccount,
   updateUser,
   setUserActive,
   deleteUser,
+  resetTemporaryPassword,
   changeInitialPassword,
   validateRole,
   password,
+  invitationPassword,
 };

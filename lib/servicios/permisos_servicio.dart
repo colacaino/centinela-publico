@@ -20,4 +20,10 @@ class PermisosServicio {
       await _channel.invokeMethod('pedirFullScreen');
     } catch (_) {}
   }
+
+  static Future<void> abrirAjusteBateria() async {
+    try {
+      await _channel.invokeMethod('abrirAjusteBateria');
+    } catch (_) {}
+  }
 }

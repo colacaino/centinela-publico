@@ -36,7 +36,11 @@ class _ReceptorListenerState extends State<ReceptorListener> {
     _subscription?.cancel();
     _subscription = IncidentesServicio().paraReceptor(widget.usuario).listen(
       (incidents) {
-        for (final incident in incidents.where((value) => value.vigente)) {
+        // Quien emite una alerta no recibe la alarma de su propia alerta.
+        final activos = incidents.where(
+          (value) => value.vigente && value.emisorUid != widget.usuario.uid,
+        );
+        for (final incident in activos) {
           NotificacionesServicio.instancia.procesarIncidente(incident);
         }
       },

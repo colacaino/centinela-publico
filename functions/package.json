@@ -6,25 +6,32 @@
   },
   "main": "index.js",
   "scripts": {
-    "serve": "firebase emulators:start --project demo-centinela --only auth,firestore,functions",
-    "test": "node --test test/unit.test.js",
-    "test:emulator": "npx --yes firebase-tools@15.28.1 emulators:exec --project demo-centinela --only auth,firestore \"node --test --test-concurrency=1 test/rules.test.js test/backend.test.js\"",
-    "check": "node --check index.js && node --test test/unit.test.js",
-    "migrate:v2": "node scripts/migrate_v2.js",
-    "deploy:v2": "firebase deploy --only functions:crearIncidenteV2,functions:reconocerIncidenteV2,functions:resolverIncidenteV2,functions:cancelarIncidenteV2,functions:registrarInstalacionV2,functions:desactivarInstalacionV2,functions:crearUsuarioV2,functions:actualizarUsuarioV2,functions:establecerUsuarioActivoV2,functions:eliminarUsuarioV2,functions:cambiarContrasenaInicialV2,functions:notificarIncidenteV2,functions:expirarIncidentesV2,functions:alertaDesdeDispositivoV2",
+    "serve": "firebase emulators:start --only auth,firestore,functions",
+    "test": "node --test test/unit.test.js test/project_guard.test.js test/dispatch_guard.test.js test/first_admin.test.js test/create_secret.test.js test/deploy_plan.test.js test/verificar_nube.test.js test/indicadores_unit.test.js test/informes_unit.test.js test/ia_proposito_unit.test.js test/horarios_unit.test.js",
+    "test:emulator": "npx --yes firebase-tools@15.28.1 emulators:exec --project demo-centinela --only auth,firestore \"node --test --test-concurrency=1 test/rules.test.js test/backend.test.js test/backend_usuarios.test.js test/backend_ventanas.test.js test/backend_escalamiento.test.js test/backend_concurrencia.test.js test/backend_boton.test.js test/backend_barrido.test.js test/backend_indicadores.test.js test/backend_informes.test.js test/backend_clasificacion.test.js test/backend_horarios.test.js\"",
+    "check": "node --check index.js && eslint . && npm test",
+    "deploy:inacap": "powershell -NoProfile -ExecutionPolicy Bypass -File ../scripts/deploy_inacap.ps1",
+    "test:staging": "node --test --test-concurrency=1 test/staging.integration.test.js",
     "audit": "npm audit --audit-level=high",
     "audit:prod": "npm audit --omit=dev --audit-level=high",
     "audit:strict": "npm audit --audit-level=low",
-    "logs": "firebase functions:log"
+    "logs": "firebase functions:log",
+    "lint": "eslint .",
+    "test:e2e": "npx --yes firebase-tools@15.28.1 emulators:exec --project demo-centinela --only auth,firestore,functions,tasks \"node --test --test-concurrency=1 test/e2e_tareas.test.js\"",
+    "verify:cloud": "node scripts/verificar_nube.js"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.12.0",
     "@google-cloud/secret-manager": "^7.0.0",
     "firebase-admin": "^14.3.0",
     "firebase-functions": "^7.3.2"
   },
   "devDependencies": {
+    "@eslint/js": "^9.39.5",
     "@firebase/rules-unit-testing": "^5.0.2",
-    "firebase": "^12.18.0"
+    "eslint": "^9.39.5",
+    "firebase": "^12.18.0",
+    "globals": "^16.5.0"
   },
   "private": true
 }

@@ -45,6 +45,7 @@ dependencies:
   flutter_local_notifications: ^22.3.0
   shared_preferences: ^2.5.5
   package_info_plus: ^10.2.1
+  connectivity_plus: ^7.3.2
 
 dev_dependencies:
   flutter_test:
@@ -71,6 +72,33 @@ flutter:
   # Assets de la app (sonido de alerta usado en la pantalla completa).
   assets:
     - assets/sonidos/alerta.wav
+
+  # Sistema de diseño «Señal y pizarra» (ADR-033). Fuentes con licencia OFL, incluidas en la
+  # app para no depender de internet: Archivo condensada para los nombres de sala y Atkinson
+  # Hyperlegible Next, diseñada para máxima legibilidad, para todo lo demás.
+  fonts:
+    - family: ArchivoCondensed
+      fonts:
+        - asset: assets/fuentes/ArchivoCondensed-Bold.ttf
+          weight: 700
+        - asset: assets/fuentes/ArchivoCondensed-ExtraBold.ttf
+          weight: 800
+    - family: Archivo
+      fonts:
+        - asset: assets/fuentes/Archivo-SemiBold.ttf
+          weight: 600
+        - asset: assets/fuentes/Archivo-Bold.ttf
+          weight: 700
+    - family: Atkinson
+      fonts:
+        - asset: assets/fuentes/AtkinsonHyperlegibleNext-Regular.ttf
+          weight: 400
+        - asset: assets/fuentes/AtkinsonHyperlegibleNext-Medium.ttf
+          weight: 500
+        - asset: assets/fuentes/AtkinsonHyperlegibleNext-SemiBold.ttf
+          weight: 600
+        - asset: assets/fuentes/AtkinsonHyperlegibleNext-Bold.ttf
+          weight: 700
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images

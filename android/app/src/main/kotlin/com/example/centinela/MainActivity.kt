@@ -63,6 +63,10 @@ class MainActivity : FlutterActivity() {
                             result.success(true)
                         }
                         "ignoraBateria" -> result.success(isBatteryOptimizationExempt())
+                        "abrirAjusteBateria" -> {
+                            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                            result.success(true)
+                        }
                         else -> result.notImplemented()
                     }
                 } catch (error: Exception) {

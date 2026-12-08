@@ -5,11 +5,20 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function active() {
+    // Cuenta habilitada, aunque aún deba cambiar su clave temporal.
+    function validAccount() {
       return signedIn() &&
         request.auth.token.active == true &&
         request.auth.token.sedeId is string &&
-        request.auth.token.role in ['docente', 'inspector', 'direccion', 'admin'];
+        request.auth.token.role in ['docente', 'inspector', 'convivencia', 'direccion', 'admin'];
+    }
+
+    // R-3 (CP-17): con clave temporal o sin correo verificado (HU-21) solo se puede leer
+    // el perfil propio.
+    function active() {
+      return validAccount() &&
+        request.auth.token.get('mustChangePassword', false) != true &&
+        request.auth.token.get('email_verified', false) == true;
     }
 
     function roleIs(role) {
@@ -20,21 +29,27 @@ service cloud.firestore {
       return active() && data.sedeId == request.auth.token.sedeId;
     }
 
+    // La matriz existe en un solo lugar: configuracion/{sedeId}.matriz.
+    function siteConfig() {
+      return get(/databases/$(database)/documents/configuracion/$(request.auth.token.sedeId)).data;
+    }
+
     function receivesLevel(level) {
-      return (level == '1' && request.auth.token.role in ['inspector', 'admin']) ||
-        (level in ['2', '3'] && request.auth.token.role in ['inspector', 'direccion', 'admin']);
+      return request.auth.token.role in siteConfig().matriz[level];
     }
 
     function canReadIncident(data) {
       return sameSite(data) && (
         data.emisorUid == request.auth.uid ||
         roleIs('admin') ||
-        receivesLevel(data.nivel)
+        receivesLevel(data.nivelEfectivo)
       );
     }
 
     match /usuarios/{userId} {
-      allow get, list: if active() && (
+      allow get: if (validAccount() && request.auth.uid == userId) ||
+        (roleIs('admin') && sameSite(resource.data));
+      allow list: if active() && (
         request.auth.uid == userId ||
         (roleIs('admin') && sameSite(resource.data))
       );
@@ -56,6 +71,12 @@ service cloud.firestore {
       }
     }
 
+    // La app necesita la matriz para saber qué niveles consultar (ver ADR-013).
+    match /configuracion/{siteId} {
+      allow get: if active() && siteId == request.auth.token.sedeId;
+      allow list, create, update, delete: if false;
+    }
+
     match /incidentes/{incidentId} {
       allow get, list: if canReadIncident(resource.data);
       allow create, update, delete: if false;
@@ -68,25 +89,53 @@ service cloud.firestore {
       }
     }
 
-    // Colección del prototipo. Se conserva solo para migración/archivo y queda
-    // cerrada para impedir que un cliente antiguo eluda el backend v2.
-    match /alertas/{alertId} {
-      allow read, write: if false;
+    // HU-36: todos los usuarios de la sede ven el estado de la ventana de simulacro.
+    match /ventanasSimulacro/{windowId} {
+      allow get, list: if sameSite(resource.data);
+      allow create, update, delete: if false;
+    }
+
+    // Horarios de simulacro: los ve el personal de la sede; solo el backend los escribe.
+    match /horariosSimulacro/{scheduleId} {
+      allow get, list: if sameSite(resource.data);
+      allow create, update, delete: if false;
+    }
+
+    // HU-33: los intentos que no alcanzaron a enviarse.
+    match /intentosNoEntregados/{attemptId} {
+      allow get, list: if sameSite(resource.data) && (
+        roleIs('admin') ||
+        request.auth.uid in siteConfig().contraparteUids
+      );
+      allow create, update, delete: if false;
+    }
+
+    // HU-28 y HU-34: estado de los botones para el admin y la contraparte de la sede.
+    // Los nonces y el secreto nunca se leen desde un cliente.
+    function readsDevices(data) {
+      return sameSite(data) && (
+        roleIs('admin') ||
+        request.auth.uid in siteConfig().contraparteUids
+      );
     }
 
     match /dispositivos/{deviceId} {
-      allow read, write: if false;
-      match /{document=**} {
+      allow get, list: if readsDevices(resource.data);
+      allow create, update, delete: if false;
+
+      match /eventos/{eventId} {
+        allow get, list: if readsDevices(resource.data);
+        allow create, update, delete: if false;
+      }
+
+      match /nonces/{nonceId} {
         allow read, write: if false;
       }
     }
 
-    match /limites/{limitId} {
-      allow read, write: if false;
-    }
-
-    match /despachosNotificacion/{dispatchId} {
-      allow read, write: if false;
+    match /auditoriaAdmin/{entryId} {
+      allow get, list: if roleIs('admin') && sameSite(resource.data);
+      allow create, update, delete: if false;
     }
 
     match /{document=**} {

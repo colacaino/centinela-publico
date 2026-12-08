@@ -1,118 +1,112 @@
-# Despliegue seguro y rollback de CENTINELA v2
+# Despliegue seguro y rollback de CENTINELA
 
-## Regla principal
+## Reglas principales
 
-Esta distribución no está vinculada a un proyecto Firebase real. Crear y
-configurar un entorno propio. Las Rules estrictas rompen deliberadamente el cliente legado;
-por ello no deben publicarse antes de migrar cuentas y distribuir Android v2.
+- Todo se prueba primero en emuladores, con el proyecto `demo-centinela`.
+- El único proyecto de trabajo es `centinela-staging`, y **se pide autorización antes de
+  cada despliegue**.
+- Nada del trabajo actual usa `centinela-96d6f`. Producción queda fuera de alcance hasta
+  una decisión go/no-go.
+- Las acciones de consola están en [PENDIENTES_CONSOLA.md](PENDIENTES_CONSOLA.md).
 
-## Requisitos previos
+## Revisión antes de desplegar
 
-1. Designar responsable institucional, política de retención y contacto de
-   privacidad.
-2. Crear un proyecto Firebase de staging separado y repetir allí todo el flujo.
-3. Elegir `applicationId` institucional. Registrar la nueva app Android en
-   Firebase, descargar su `google-services.json` y actualizar namespace/Kotlin.
-4. Generar un keystore release fuera del repositorio y completar
-   `android/key.properties` desde el ejemplo.
-5. Configurar presupuestos, alertas de cuota, propietarios y mínimo privilegio
-   en Google Cloud.
-6. Obtener aprobación para el uso de notificación full-screen y validar las
-   políticas vigentes de Google Play.
+```powershell
+flutter analyze
+flutter test
+cd functions
+npm ci
+npm run lint
+npm test
+npm run test:emulator
+npm run test:e2e
+```
 
-## Respaldo antes de cualquier escritura
+Requiere Java 21 y Node 22. La misma revisión corre en `.github/workflows/ci.yml`.
 
-Realizar un export administrado de Firestore a un bucket con retención y acceso
-restringido. Registrar proyecto, base, bucket, fecha, responsable y verificación
-del export. Exportar además la lista de usuarios Auth por un canal seguro. El
-repositorio no automatiza ni ejecuta este paso porque afecta datos productivos.
+## Secuencia en staging
 
-Registrar y verificar la versión de recuperación antes de modificar un entorno.
-Esta distribución pública comienza con un historial independiente y no contiene
-tags ni commits del repositorio privado.
-
-## Secuencia recomendada
-
-1. Ejecutar localmente:
-
-   ```powershell
-   flutter analyze
-   flutter test
-   cd functions
-   npm ci
-   npm run check
-   npm run test:emulator
-   ```
-
-2. Desplegar **solo índices** y esperar a que todos queden `READY`.
-3. Crear sede y salas normalizadas en staging.
-4. Preparar el primer administrador con credenciales ADC externas:
-
-   ```powershell
-   node functions/scripts/bootstrap_admin.js --project=PROYECTO --uid=UID --site-id=SEDE --confirm=PROYECTO:UID
-   ```
-
-5. Ejecutar la migración en dry-run y revisar cada `SKIP_*`:
-
-   ```powershell
-   node functions/scripts/migrate_v2.js --project=PROYECTO --default-site-id=SEDE --migrate-alerts
-   ```
-
-6. Tras el respaldo y aprobación, aplicar agregando
-   `--apply --confirm=PROYECTO`. Los alertas históricos se archivan como
-   `EXPIRED` para que jamás disparen notificaciones.
-7. Desplegar las Functions v2 por nombre con `npm run deploy:v2`. Esta orden no
-   incluye los nombres legados y evita aceptar su eliminación accidental.
-8. Registrar App Check con Play Integrity y tokens debug autorizados. Mantener
-   `ENFORCE_APP_CHECK=false` durante la observación inicial.
-9. Distribuir APK/AAB v2 firmado a un grupo piloto. Validar cambio de contraseña,
-   instalación FCM, sede, niveles, ACK y resolución.
-10. Desplegar `firestore.rules` cuando ya no existan clientes legados activos.
-11. Habilitar TTL para `retentionDeleteAt` en los collection groups `incidentes`
-    y `nonces`, después de aprobar 90 días u otro plazo institucional.
-12. Migrar cada ESP32: secreto aleatorio individual en Secret Manager,
-    asociación Firestore, TLS, HMAC y prueba física. Recién entonces retirar
-    `alertaDesdeBoton`/`notificarAlerta` legadas.
-13. Desplegar Hosting para publicar información y privacidad; antes del
-    despliegue remoto el sitio continúa mostrando su estado anterior.
-14. Observar al menos un ciclo piloto y recién después habilitar enforcement de
-    App Check en Functions/Firestore según la consola.
+1. Crear los respaldos programados de Firestore y verificar uno.
+2. Desplegar **solo índices** y esperar a que queden `READY`:
+   `firebase deploy --project centinela-staging --only firestore:indexes`.
+3. Desplegar las funciones con `npm run deploy:staging`. El script verifica antes que el
+   proyecto sea `centinela-staging`.
+4. Desplegar `firestore.rules`.
+5. Otorgar los permisos de Cloud Tasks y eliminar la función antigua
+   `expirarIncidentesV2` (ver PENDIENTES_CONSOLA).
+6. Cargar datos ficticios con `functions/scripts/seed_staging.js`, y preparar administradores
+   con `functions/scripts/bootstrap_admin.js`. Agregar `--team-admin` para el equipo.
+7. Distribuir el APK a los teléfonos de prueba y ejecutar [PRUEBAS_FISICAS.md](PRUEBAS_FISICAS.md).
+8. Después de la primera prueba física, activar `ENFORCE_APP_CHECK=true`.
 
 ## Rollback por etapa
 
 | Falla | Respuesta segura |
 |---|---|
-| Índice no listo | detener rollout; no cambiar Rules |
-| Claims incorrectos | corregir dry-run/mapeo y revocar tokens; no abrir Rules |
-| Function v2 defectuosa | mantener nombre legado mientras el dispositivo no haya migrado; corregir/republicar solo la Function v2 |
-| Android v2 defectuoso | detener distribución y volver a la última versión v2 firmada; mantener backend/Rules seguros |
-| Rules bloquean usuarios válidos | corregir claims o desplegar una revisión segura de Rules; **no restaurar** `allow read, write: if auth != null` |
-| Fan-out FCM falla | conservar incidentes y auditoría, corregir índice/IAM/FCM y reintentar en staging; no falsificar `deliveredCount` |
-| ESP32 falla | desactivar ese documento de dispositivo y conservar el endpoint legado solo durante la ventana aprobada |
-| App Check rechaza clientes | volver enforcement a modo monitor mientras se corrigen registros; no desactivar Auth/Rules |
+| Índice no listo | detener el despliegue; no cambiar las reglas |
+| Claims incorrectos | corregirlos y revocar tokens; no abrir las reglas |
+| Función defectuosa | volver a desplegar la versión de la etiqueta anterior y hacer prueba de humo |
+| App defectuosa | detener la distribución y volver a la última versión firmada |
+| Reglas bloquean a usuarios válidos | corregir claims o desplegar una revisión segura; nunca `allow read, write: if auth != null` |
+| Fan-out falla | conservar incidentes y auditoría, y corregir índice, IAM o FCM; no falsificar `deliveredCount` |
+| Tareas no se ejecutan | revisar IAM de Cloud Tasks; el barrido de respaldo (ADR-022) vence o escala hasta 7 minutos después |
+| App Check rechaza clientes | volver `ENFORCE_APP_CHECK` a `false` mientras se corrigen registros |
 
-No se proporciona un script de borrado masivo como “rollback”. La migración
-agrega campos y crea archivos históricos sin borrar `alertas`; el respaldo
-administrado es la recuperación de datos autorizada. Un rollback nunca debe
-reintroducir las Rules permisivas detectadas en el prototipo.
+No hay un script de borrado masivo como rollback: la recuperación de datos autorizada es el
+respaldo administrado.
 
-## Secret Manager e IAM para ESP32
+## Botón físico: un secreto por botón (Sprint 3)
 
-Por dispositivo:
+Ya no hay que crear secretos a mano. El admin provisiona cada botón desde el panel
+(**Botones → Provisionar**): `provisionarDispositivo` crea el secreto en Secret Manager y lo
+muestra una sola vez. Revocar destruye sus versiones. La cuenta de servicio de las funciones
+necesita los permisos de Secret Manager indicados en
+[PENDIENTES_CONSOLA.md](PENDIENTES_CONSOLA.md). La carga en el hardware está en
+[firmware/esp32_button/README.md](../firmware/esp32_button/README.md).
 
-1. generar al menos 32 bytes aleatorios;
-2. crear `secretId` sin incluir el valor en Firestore/Git;
-3. otorgar a la identidad de ejecución de la Function solo acceso de lectura a
-   las versiones necesarias;
-4. registrar `dispositivos/{deviceId}` con sede/sala del servidor;
-5. provisionar el mismo secreto en el hardware por un canal seguro;
-6. rotar creando una versión nueva, actualizando el dispositivo y retirando la
-   anterior tras la prueba.
+## Panel web
 
-## Criterio de go/no-go
+`npm run build` en `web-admin/` (con `.env.local` de staging) genera `web-admin/out`, que
+publica Hosting: `npx firebase-tools deploy --project centinela-staging --only hosting`. Solo
+con autorización. Si el panel falla, se vuelve a la versión anterior desde la consola de
+Hosting («Versiones» → revertir), sin tocar funciones ni reglas.
 
-No pasar a producción si falta cualquiera de estos puntos: backup verificado,
-keystore institucional, app ID definitivo, reglas probadas, cuentas con claims,
-salas configuradas, App Check observado, hardware físico validado, prueba en
-pantalla bloqueada y política de respuesta humana. FCM no debe considerarse un
-canal de entrega garantizada.
+## Respaldo y restauración (CP-25)
+
+1. Crear en la consola un bucket en `southamerica-east1` solo para respaldos, y dar a la cuenta
+   que ejecuta el script `roles/datastore.importExportAdmin` y escritura en el bucket.
+2. Verificación acotada, que nunca toca datos reales:
+   `node scripts/respaldo_staging.js --project=centinela-staging --confirm=centinela-staging --bucket=gs://BUCKET --modo=verificar`.
+   Escribe un testigo en `pruebaRespaldo`, exporta solo esa colección, lo borra, lo restaura
+   y compara. Informa el tiempo de respaldo y de restauración para contrastarlo con el RTO.
+3. Respaldo completo antes de cada despliegue: `--modo=exportar`.
+4. Una restauración completa sobre datos reales **no** está automatizada a propósito: se
+   decide caso a caso con el respaldo administrado de Firestore.
+
+## Rollback de un despliegue defectuoso (CP-26)
+
+1. Etiquetar cada despliegue (`git tag staging-AAAAMMDD-HHMM`).
+2. Si falla la prueba de humo, volver a la etiqueta anterior y desplegar solo lo afectado:
+   funciones (`npm run deploy:staging`), reglas o índices.
+3. Prueba de humo: `GET /salud` responde `ok: true`, iniciar sesión en el panel, abrir y
+   cerrar una ventana, y emitir una alerta de prueba.
+
+## Carga (SLA-01)
+
+`scripts/k6/sla01_alertas_simultaneas.js` emite 5 alertas simultáneas en una sede desde 5
+cuentas emisoras distintas (k6 debe estar instalado). Requiere una ventana abierta y pasar
+por variables de entorno la clave de API de staging, la contraseña de las cuentas ficticias,
+los correos y la sala. Las alertas quedan como simulacros en staging.
+
+## Sonda de salud (KPI-09)
+
+`GET https://southamerica-east1-centinela-staging.cloudfunctions.net/salud` responde
+`{ok: true, firestoreMs}` tras leer Firestore. La verificación de tiempo de actividad cada
+5 minutos se configura en Cloud Monitoring (PENDIENTES_CONSOLA).
+
+## Criterio go/no-go
+
+Criterios de la sección 8.6 del Informe 1. No pasar al piloto si falta cualquiera de estos
+puntos: respaldo verificado, reglas probadas, cuentas con claims, salas configuradas, canal
+alternativo operativo, autorización institucional, y pruebas físicas Android y de botón.
+FCM no es un canal de entrega garantizada.

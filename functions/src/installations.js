@@ -1,6 +1,7 @@
 "use strict";
 
 const {getFirestore, Timestamp} = require("firebase-admin/firestore");
+const {HttpsError} = require("firebase-functions/v2/https");
 const {principal} = require("./authz");
 const {safeId, requiredString} = require("./validation");
 
@@ -53,4 +54,28 @@ async function deactivateInstallation(request) {
   return {installationId, active: false};
 }
 
-module.exports = {registerInstallation, deactivateInstallation};
+// HU-22 y CU-16: el resultado del diagnóstico queda en la instalación.
+async function saveDiagnostic(request) {
+  const actor = principal(request);
+  const data = request.data || {};
+  const installationId = safeId(data.installationId, "installationId");
+  const ref = getFirestore()
+      .collection("usuarios").doc(actor.uid)
+      .collection("instalaciones").doc(installationId);
+  const snapshot = await ref.get();
+  if (!snapshot.exists) throw new HttpsError("not-found", "La instalación no está registrada.");
+  const now = Timestamp.now();
+  await ref.update({
+    diagnostico: {
+      notificaciones: data.notificaciones === true,
+      pantallaCompleta: data.pantallaCompleta === true,
+      bateriaExenta: data.bateriaExenta === true,
+      sonido: data.sonido === true,
+      at: now,
+    },
+    updatedAt: now,
+  });
+  return {installationId};
+}
+
+module.exports = {registerInstallation, deactivateInstallation, saveDiagnostic};

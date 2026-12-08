@@ -6,6 +6,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../core/diagnostico.dart';
 
 class InstalacionesServicio {
   InstalacionesServicio._();
@@ -74,6 +75,15 @@ class InstalacionesServicio {
       'fcmToken': token,
       'appVersion': '${package.version}+${package.buildNumber}',
       'deviceModel': Platform.operatingSystemVersion,
+    });
+  }
+
+  /// HU-22: el resultado del diagnóstico queda en la instalación.
+  Future<void> guardarDiagnostico(ResultadoDiagnostico resultado) async {
+    if (FirebaseAuth.instance.currentUser == null) return;
+    await _functions.httpsCallable('registrarDiagnostico').call({
+      'installationId': await installationId,
+      ...resultado.aMapa(),
     });
   }
 

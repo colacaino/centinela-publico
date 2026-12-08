@@ -23,16 +23,16 @@ class UsuariosServicio {
             .toList(),
       );
 
+  /// HU-21: crea la cuenta como invitación (sin clave temporal). Después hay que enviar el
+  /// correo para que la persona defina su contraseña (AuthServicio.enviarEnlaceContrasena).
   Future<void> crearUsuario({
     required String nombre,
     required String correo,
-    required String temporaryPassword,
     required String role,
   }) async {
     await _functions.httpsCallable('crearUsuarioV2').call({
       'nombre': nombre,
       'email': correo,
-      'temporaryPassword': temporaryPassword,
       'role': role,
     });
   }

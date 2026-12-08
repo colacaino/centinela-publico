@@ -1,16 +1,23 @@
-// ===== Definición de roles y reglas de recepción de alertas =====
-
-// Los cuatro roles disponibles en CENTINELA.
+// ===== Roles de CENTINELA =====
+//
+// Quién recibe cada nivel no se define aquí: está en configuracion/{sedeId}.matriz
+// (ver core/configuracion.dart).
 class Roles {
   static const String admin = 'admin';
   static const String direccion = 'direccion';
   static const String inspector = 'inspector';
+  static const String convivencia = 'convivencia';
   static const String docente = 'docente';
 
   // Lista usada por el selector del formulario de administración.
-  static const List<String> todos = [admin, direccion, inspector, docente];
+  static const List<String> todos = [
+    admin,
+    direccion,
+    convivencia,
+    inspector,
+    docente,
+  ];
 
-  // Etiqueta legible para mostrar en la interfaz.
   static String etiqueta(String rol) {
     switch (rol) {
       case admin:
@@ -18,7 +25,9 @@ class Roles {
       case direccion:
         return 'Dirección';
       case inspector:
-        return 'Inspector';
+        return 'Inspectoría';
+      case convivencia:
+        return 'Convivencia';
       case docente:
         return 'Docente';
       default:
@@ -26,30 +35,10 @@ class Roles {
     }
   }
 
-  // Indica si un rol es "receptor" de alertas (ve la pantalla de recepción).
-  static bool esReceptor(String rol) {
-    return rol == admin || rol == direccion || rol == inspector;
-  }
+  // El admin solo consulta: no emite ni recibe alertas.
+  static bool emite(String rol) => todos.contains(rol) && rol != admin;
 
-  // Reglas de filtrado: ¿este rol debe RECIBIR una alerta de este nivel?
-  //   Nivel 1 (médica)        -> inspector y admin
-  //   Nivel 2 (riña/intruso)  -> inspector, direccion y admin
-  //   Nivel 3 (arma)          -> inspector, direccion y admin
-  static bool recibeNivel(String rol, String nivel) {
-    switch (nivel) {
-      case '1':
-        return rol == inspector || rol == admin;
-      case '2':
-      case '3':
-        return rol == inspector || rol == direccion || rol == admin;
-      default:
-        return false;
-    }
-  }
-
-  static List<String> nivelesParaRol(String rol) {
-    if (rol == inspector || rol == admin) return const ['1', '2', '3'];
-    if (rol == direccion) return const ['2', '3'];
-    return const [];
-  }
+  // Roles que pueden recibir alertas según la matriz de la sede.
+  static bool esReceptor(String rol) =>
+      rol == inspector || rol == convivencia || rol == direccion;
 }

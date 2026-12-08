@@ -16,7 +16,7 @@ try {
         npm ci
         npm run check
         if ($WithAudit) { npm run audit }
-        if ($WithEmulators) { npm run test:emulator }
+        if ($WithEmulators) { npm run test:emulator; npm run test:e2e }
     } finally {
         Pop-Location
     }

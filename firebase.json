@@ -9,13 +9,12 @@
         "firebase-debug.log",
         "firebase-debug.*.log",
         "*.local",
-        "serviceAccount*.json",
-        "service-account*.json",
-        "service_account*.json",
-        "*firebase-adminsdk*.json",
-        "crearUsuariosPrueba.js",
-        "usuarios*.json",
-        "secrets"
+        "**/serviceAccount*.json",
+        "**/service_account*.json",
+        "**/service-account*.json",
+        "**/*firebase-adminsdk*.json",
+        "**/usuarios*.json",
+        "crearUsuariosPrueba.js"
       ]
     }
   ],
@@ -24,16 +23,50 @@
     "indexes": "firestore.indexes.json"
   },
   "hosting": {
-    "public": "hosting",
-    "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
-    "cleanUrls": true,
+    "public": "web-admin/out",
+    "ignore": [
+      "firebase.json",
+      "**/.*",
+      "**/node_modules/**"
+    ],
+    "trailingSlash": true,
     "headers": [
       {
         "source": "**",
         "headers": [
-          {"key": "X-Content-Type-Options", "value": "nosniff"},
-          {"key": "Referrer-Policy", "value": "no-referrer"},
-          {"key": "Content-Security-Policy", "value": "default-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"}
+          {
+            "key": "X-Content-Type-Options",
+            "value": "nosniff"
+          },
+          {
+            "key": "Referrer-Policy",
+            "value": "no-referrer"
+          },
+          {
+            "key": "X-Frame-Options",
+            "value": "DENY"
+          },
+          {
+            "key": "Permissions-Policy",
+            "value": "camera=(), microphone=(), geolocation=()"
+          },
+          {
+            "key": "Strict-Transport-Security",
+            "value": "max-age=31536000"
+          },
+          {
+            "key": "Content-Security-Policy",
+            "value": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://*.googleapis.com https://*.cloudfunctions.net https://*.run.app; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+          }
+        ]
+      },
+      {
+        "source": "/_next/static/**",
+        "headers": [
+          {
+            "key": "Cache-Control",
+            "value": "public, max-age=31536000, immutable"
+          }
         ]
       }
     ]
@@ -45,10 +78,38 @@
     }
   },
   "emulators": {
-    "auth": {"port": 9099},
-    "functions": {"port": 5001},
-    "firestore": {"port": 8085},
-    "ui": {"enabled": true, "port": 4000},
+    "auth": {
+      "port": 9099
+    },
+    "functions": {
+      "port": 5001
+    },
+    "firestore": {
+      "port": 8085
+    },
+    "ui": {
+      "enabled": true,
+      "port": 4000
+    },
     "singleProjectMode": true
+  },
+  "flutter": {
+    "platforms": {
+      "android": {
+        "default": {
+          "projectId": "centinela-inacap",
+          "appId": "1:1076179654814:android:b18801f39774ea397dc38f",
+          "fileOutput": "android/app/google-services.json"
+        }
+      },
+      "dart": {
+        "lib/firebase_options.dart": {
+          "projectId": "centinela-inacap",
+          "configurations": {
+            "android": "1:1076179654814:android:b18801f39774ea397dc38f"
+          }
+        }
+      }
+    }
   }
 }

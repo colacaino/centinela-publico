@@ -1,6 +1,7 @@
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
 import '../core/modelos.dart';
+import '../diseno/tokens.dart';
 import '../servicios/auth_servicio.dart';
 
 class CambioContrasenaPantalla extends StatefulWidget {
@@ -103,7 +104,7 @@ class _CambioContrasenaPantallaState extends State<CambioContrasenaPantalla> {
                   padding: const EdgeInsets.symmetric(vertical: 12),
                   child: Text(
                     _error!,
-                    style: const TextStyle(color: Colors.red),
+                    style: const TextStyle(color: Paleta.critico),
                   ),
                 ),
               FilledButton(

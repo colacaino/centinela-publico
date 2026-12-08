@@ -25,35 +25,39 @@ Limitaciones estructurales iniciales:
 - clave global ESP32;
 - Functions y Firestore en regiones distintas.
 
-## Arquitectura objetivo de la evolución v2
+## Arquitectura actual
 
 ```mermaid
 flowchart TB
     APP[Flutter Android + App Check] --> CALL[Callable Functions v2]
-    ADMIN[Administrador] --> CALL
-    ESP[ESP32 + HMAC individual] --> IOT[Endpoint dispositivo v2]
-    CALL --> INC[(incidentes)]
-    IOT --> INC
-    INC --> FAN[Fan-out idempotente]
-    FAN --> FCM[FCM con TTL explícito]
+    ESP[Botón ESP32 fijo + HMAC individual] --> IOT[Endpoint del dispositivo]
+    CALL --> VAL{Ventana, rol, sede, sala y frecuencia}
+    IOT --> VAL
+    VAL --> INC[(incidentes)]
+    CONF[(configuracion/sedeId)] --> VAL
+    VENT[(ventanasSimulacro)] --> VAL
+    INC --> TRG[Trigger notificarIncidenteV2]
+    TRG --> TASK[Cloud Tasks: 90 s y 5 min]
+    TRG --> FCM[FCM con TTL de 5 min]
+    TASK --> ESC[escalarIncidente / vencerIncidente]
+    ESC --> FCM
     FCM --> INST[Instalaciones Android]
-    INST --> ACK[ACK / resolución / cancelación]
+    INST --> ACK[ACK / resolución / cancelación / presentación]
     ACK --> CALL
-    CALL --> INC
     INC --> AUD[(eventos de auditoría)]
+    APP -. sin conexión .-> COLA[Cola local de 50 intentos]
+    COLA -. al reconectar .-> INT[(intentosNoEntregados)]
 ```
 
 Principios:
 
-1. Los privilegios provienen de Custom Claims y se validan en backend/Rules.
+1. Los privilegios provienen de Custom Claims y se validan en backend y reglas.
 2. `sedeId` es un identificador normalizado y obligatorio para autorización.
-3. El cliente solicita operaciones; el backend completa campos protegidos.
-4. Los incidentes tienen versión de esquema, expiración y máquina de estados.
-5. Cada instalación mantiene su token sin sobrescribir otros dispositivos.
-6. La recepción valida sesión, sede, rol, estado y vigencia.
+3. El cliente solicita operaciones; el backend completa los campos y escribe.
+4. La matriz, los plazos y la retención viven solo en `configuracion/{sedeId}`.
+5. Fuera de una ventana de simulacro abierta no se emite, por ninguna vía.
+6. Cada instalación mantiene su token sin sobrescribir otros dispositivos.
 7. Duplicación y reintentos se tratan de manera idempotente.
-8. El hardware no decide su sede/sala y usa credencial individual fuera de Git.
-9. Android es la única plataforma declarada funcional.
-
-Los límites de la distribución pública y los pasos de configuración se describen en el [README](../README.md). Las pruebas físicas deben repetirse en cada instalación.
-
+8. Una alerta solo se muestra como enviada si el servidor la aceptó.
+9. El botón no decide su sede ni su sala, y usa una credencial individual fuera de Git.
+10. Android es la única plataforma declarada funcional.

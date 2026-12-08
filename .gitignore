@@ -56,7 +56,10 @@ secrets/
 service-account*.json
 *-firebase-adminsdk-*.json
 **/config.h
+**/config.h.anterior
 !**/config.example.h
+# Compilaciones de PlatformIO
+**/.pio/
 
 # Firma Android de producción
 android/key.properties
@@ -77,6 +80,7 @@ test-results/
 
 # Material academico y preparacion local de publicaciones
 /DOCUMENTACION_CENTINELA/
+/parte2/
 /.publicacion_local/
 *.docx
 *.pdf
@@ -101,10 +105,8 @@ test-results/
 **/*.p12
 **/*.pfx
 
-# Configuracion Firebase propia de cada entorno
-/.firebaserc
-/android/app/google-services.json
-/lib/firebase_options.dart
+# La configuracion cliente de Firebase (.firebaserc, google-services.json y
+# firebase_options.dart) SI se versiona: Tabla 70 (EC-06) del Informe 2.
 **/GoogleService-Info.plist
 
 # Dependencias y compilaciones locales
@@ -113,3 +115,12 @@ test-results/
 **/.gradle/
 *.apk
 *.aab
+.playwright-mcp/
+.firebase/
+
+# Diferencias de goldens que genera flutter test al fallar
+test/**/failures/
+
+# Documentos de la tesis (informes, plantillas, presentaciones): fuera del repositorio
+/ARCHIVOS_FUERA_DEL_REPO/
+/inf4/

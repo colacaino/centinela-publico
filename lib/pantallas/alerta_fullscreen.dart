@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'package:audioplayers/audioplayers.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:vibration/vibration.dart';
-import '../core/colores.dart';
+import '../diseno/componentes.dart';
+import '../diseno/tokens.dart';
 import '../core/modelos.dart';
 import '../servicios/incidentes_servicio.dart';
 import '../servicios/volumen_alarma.dart';
@@ -19,8 +21,11 @@ class _AlertaFullscreenState extends State<AlertaFullscreen> {
   final _player = AudioPlayer();
   final _service = IncidentesServicio();
   StreamSubscription<Incidente?>? _subscription;
+  Timer? _reloj;
   late Incidente _incident;
+  Timer? _guardia;
   int? _originalVolume;
+  int _maximumVolume = 0;
   bool _silenced = false;
   bool _busy = false;
   String? _error;
@@ -30,6 +35,9 @@ class _AlertaFullscreenState extends State<AlertaFullscreen> {
     super.initState();
     _incident = widget.incidente;
     _startAlarm();
+    _reloj = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
     _subscription = _service.observar(_incident.id).listen((latest) {
       if (latest == null || !mounted) return;
       setState(() => _incident = latest);
@@ -42,8 +50,11 @@ class _AlertaFullscreenState extends State<AlertaFullscreen> {
 
   Future<void> _startAlarm() async {
     _originalVolume = await VolumenAlarma.obtenerVolumen();
-    final maximum = await VolumenAlarma.obtenerVolumenMaximo();
-    if (maximum > 0) await VolumenAlarma.fijarVolumen(maximum);
+    _maximumVolume = await VolumenAlarma.obtenerVolumenMaximo();
+    if (_maximumVolume > 0) await VolumenAlarma.fijarVolumen(_maximumVolume);
+    // Como en las apps de conductor: mientras nadie atienda, si la persona baja el volumen
+    // se vuelve a subir, y si otra app o una llamada cortó el sonido, se reanuda.
+    _guardia = Timer.periodic(const Duration(seconds: 1), (_) => _keepAlarm());
     try {
       if (await Vibration.hasVibrator()) {
         await Vibration.vibrate(
@@ -61,7 +72,9 @@ class _AlertaFullscreenState extends State<AlertaFullscreen> {
             stayAwake: true,
             contentType: AndroidContentType.sonification,
             usageType: AndroidUsageType.alarm,
-            audioFocus: AndroidAudioFocus.gainTransientMayDuck,
+            // Pide el audio para sí: pausa TikTok, Reels, YouTube o un audio de WhatsApp
+            // en vez de solo bajarles el volumen.
+            audioFocus: AndroidAudioFocus.gainTransient,
           ),
         ),
       );
@@ -70,9 +83,25 @@ class _AlertaFullscreenState extends State<AlertaFullscreen> {
     } catch (_) {}
   }
 
+  Future<void> _keepAlarm() async {
+    if (_silenced || !mounted) return;
+    if (_maximumVolume > 0 &&
+        await VolumenAlarma.obtenerVolumen() < _maximumVolume) {
+      await VolumenAlarma.fijarVolumen(_maximumVolume);
+    }
+    // Android no deja que otra app suene fuerte durante una llamada; al cortar, la alarma
+    // vuelve a sonar sola si todavía nadie la atendió.
+    if (_player.state != PlayerState.playing && !_silenced) {
+      try {
+        await _player.resume();
+      } catch (_) {}
+    }
+  }
+
   Future<void> _silence() async {
     if (_silenced) return;
     _silenced = true;
+    _guardia?.cancel();
     try {
       await Vibration.cancel();
     } catch (_) {}
@@ -92,14 +121,26 @@ class _AlertaFullscreenState extends State<AlertaFullscreen> {
       _error = null;
     });
     try {
-      await _service.reconocer(_incident.id);
+      final ganador = await _service.reconocer(_incident.id);
       await _silence();
+      final miUid = FirebaseAuth.instance.currentUser?.uid;
+      // Si varias personas tocan «Voy yo» a la vez, el servidor deja a cargo solo a la
+      // primera. Las demás no salen de la pantalla: ven quién va y que no necesitan ir.
+      if (ganador.uid != null && ganador.uid != miUid) {
+        if (mounted) {
+          setState(
+            () => _error =
+                'Se te adelantaron: ya va ${ganador.nombre ?? 'otra persona'}. No necesitas ir.',
+          );
+        }
+        return;
+      }
       if (mounted) Navigator.pop(context);
     } catch (_) {
       if (mounted) {
         setState(
           () => _error =
-              'No fue posible reconocer; otro usuario pudo cambiar el estado.',
+              'No se pudo registrar la atención; otra persona pudo tomarla antes.',
         );
       }
     } finally {
@@ -110,6 +151,8 @@ class _AlertaFullscreenState extends State<AlertaFullscreen> {
   @override
   void dispose() {
     _subscription?.cancel();
+    _reloj?.cancel();
+    _guardia?.cancel();
     _silence();
     _player.dispose();
     super.dispose();
@@ -117,156 +160,263 @@ class _AlertaFullscreenState extends State<AlertaFullscreen> {
 
   @override
   Widget build(BuildContext context) {
-    final color = Colores.porNivel(_incident.nivel);
     final alreadyHandled =
         _incident.estado == EstadoIncidente.acknowledged ||
         _incident.estado.terminal;
+    // La alarma no se puede silenciar ni cerrar: suena hasta que alguien toca «Voy yo»,
+    // hasta que otra persona la toma (entonces se apaga sola en todos los teléfonos) o
+    // hasta que la alerta se cierra.
     return PopScope(
-      canPop: _silenced || alreadyHandled,
-      child: Scaffold(
-        backgroundColor: color,
-        body: SafeArea(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const SizedBox(height: 20),
-                Icon(
-                  _incident.simulacro
-                      ? Icons.science_outlined
-                      : Icons.warning_amber_rounded,
-                  color: Colors.white,
-                  size: 86,
+      canPop: alreadyHandled,
+      child: VistaAlarma(
+        incidente: _incident,
+        ahora: DateTime.now(),
+        miUid: FirebaseAuth.instance.currentUser?.uid,
+        ocupada: _busy,
+        error: _error,
+        onAtender: _acknowledge,
+        onCerrar: () => Navigator.pop(context),
+      ),
+    );
+  }
+}
+
+/// Parte visual de la alarma, sin Firebase ni audio, para poder probarla y verla en capturas.
+class VistaAlarma extends StatelessWidget {
+  const VistaAlarma({
+    super.key,
+    required this.incidente,
+    required this.ahora,
+    this.miUid,
+    required this.ocupada,
+    required this.onAtender,
+    required this.onCerrar,
+    this.error,
+  });
+
+  final Incidente incidente;
+  final DateTime ahora;
+
+  /// Cuenta de este teléfono, para distinguir «vas tú» de «va otra persona».
+  final String? miUid;
+  final bool ocupada;
+  final String? error;
+  final VoidCallback onAtender;
+  final VoidCallback onCerrar;
+
+  /// HU-35: si nadie atiende, a los 90 s escala y a los 5 min vence. El anillo muestra el
+  /// próximo hito para que quien recibe sepa cuánto tiempo tiene.
+  ({Duration restante, Duration total, String rotulo})? _hito(DateTime ahora) {
+    if (!incidente.estado.pendiente) return null;
+    if (incidente.estado != EstadoIncidente.escalated) {
+      final limite = incidente.createdAt.add(_escalamiento);
+      if (limite.isAfter(ahora)) {
+        return (
+          restante: limite.difference(ahora),
+          total: _escalamiento,
+          rotulo: 'para escalar',
+        );
+      }
+    }
+    final total = incidente.expiresAt.difference(incidente.createdAt);
+    final restante = incidente.expiresAt.difference(ahora);
+    if (restante.isNegative) return null;
+    return (restante: restante, total: total, rotulo: 'para vencer');
+  }
+
+  static const _escalamiento = Duration(seconds: 90);
+
+  @override
+  Widget build(BuildContext context) {
+    final nivel = Nivel.desde(incidente.nivelEfectivo);
+    final tinta = nivel.sobreColor;
+    final texto = Theme.of(context).textTheme;
+    final alreadyHandled =
+        incidente.estado == EstadoIncidente.acknowledged ||
+        incidente.estado.terminal;
+    final hito = _hito(ahora);
+    final origen = incidente.origen == 'dispositivo'
+        ? 'Botón físico de la sala'
+        : 'Enviada por ${incidente.nombreEmisor}';
+    return Scaffold(
+      backgroundColor: nivel.color,
+      body: SafeArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(
+                  Espacio.xl,
+                  Espacio.l,
+                  Espacio.xl,
+                  Espacio.l,
                 ),
-                Text(
-                  _incident.simulacro
-                      ? 'SIMULACRO · NIVEL ${_incident.nivel}'
-                      : '¡ALERTA NIVEL ${_incident.nivel}!',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 25,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  _incident.etiqueta.toUpperCase(),
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 32,
-                    fontWeight: FontWeight.w900,
-                  ),
-                ),
-                const SizedBox(height: 24),
-                Card(
-                  color: Colors.white.withValues(alpha: 0.18),
-                  child: Padding(
-                    padding: const EdgeInsets.all(18),
-                    child: Column(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const FranjaSimulacro(
+                      texto: 'Simulacro: no es un evento real',
+                    ),
+                    const SizedBox(height: Espacio.xl),
+                    Row(
                       children: [
-                        _row(
-                          Icons.location_on,
-                          'Ubicación',
-                          _incident.salaNombre,
+                        Senal(
+                          color: tinta,
+                          patron: alreadyHandled ? Patron.fijo : Patron.rapido,
+                          tamano: 14,
                         ),
-                        _row(
-                          Icons.person,
-                          'Emitido por',
-                          _incident.nombreEmisor,
+                        const SizedBox(width: Espacio.s),
+                        Text(
+                          '${nivel.etiqueta}, nivel ${nivel.codigo}',
+                          style: texto.headlineSmall?.copyWith(color: tinta),
                         ),
-                        _row(Icons.access_time, 'Hora', _incident.horaTexto),
-                        _row(Icons.sync, 'Estado', _incident.estado.etiqueta),
-                        if (_incident.acknowledgedByName != null)
-                          _row(
-                            Icons.verified_user,
-                            'Reconocido por',
-                            _incident.acknowledgedByName!,
-                          ),
                       ],
                     ),
-                  ),
-                ),
-                if (_error != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 12),
-                    child: Text(
-                      _error!,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(color: Colors.white),
-                    ),
-                  ),
-                const SizedBox(height: 24),
-                if (!alreadyHandled) ...[
-                  OutlinedButton.icon(
-                    onPressed: _silenced ? null : _silence,
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.white,
-                      side: const BorderSide(color: Colors.white),
-                      minimumSize: const Size.fromHeight(56),
-                    ),
-                    icon: const Icon(Icons.volume_off),
-                    label: const Text('SILENCIAR ESTE DISPOSITIVO'),
-                  ),
-                  const SizedBox(height: 12),
-                  FilledButton.icon(
-                    onPressed: _busy ? null : _acknowledge,
-                    style: FilledButton.styleFrom(
-                      backgroundColor: Colors.white,
-                      foregroundColor: color,
-                      minimumSize: const Size.fromHeight(72),
-                    ),
-                    icon: _busy
-                        ? const SizedBox.square(
-                            dimension: 22,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.pan_tool_alt),
-                    label: const Text(
-                      'RECONOCER Y ASUMIR',
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
+                    if (incidente.nivelEfectivo != incidente.nivel)
+                      Padding(
+                        padding: const EdgeInsets.only(top: Espacio.xs),
+                        child: Text(
+                          'Escalada: nadie la atendió a tiempo',
+                          style: texto.bodyMedium?.copyWith(color: tinta),
+                        ),
+                      ),
+                    const SizedBox(height: Espacio.l),
+                    Semantics(
+                      header: true,
+                      child: PlacaSala(
+                        nombre: incidente.salaNombre,
+                        color: tinta,
+                        tamano: PlacaTamano.alarma,
                       ),
                     ),
-                  ),
-                ] else
-                  FilledButton(
-                    onPressed: () => Navigator.pop(context),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: Colors.white,
-                      foregroundColor: color,
-                      minimumSize: const Size.fromHeight(60),
+                    const SizedBox(height: Espacio.s),
+                    Text(
+                      '$origen a las ${incidente.horaTexto}',
+                      style: texto.bodyLarge?.copyWith(color: tinta),
                     ),
-                    child: const Text('CERRAR'),
-                  ),
-              ],
+                    const SizedBox(height: Espacio.xl),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        if (hito != null) ...[
+                          AnilloTiempo(
+                            restante: hito.restante,
+                            total: hito.total,
+                            color: tinta,
+                            tamano: 84,
+                          ),
+                          const SizedBox(width: Espacio.l),
+                        ],
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              EstadoAlerta(
+                                estado: incidente.estado,
+                                nivel: nivel,
+                                tinta: tinta,
+                              ),
+                              const SizedBox(height: Espacio.xs),
+                              Text(
+                                hito != null
+                                    ? 'Quedan ${hito.restante.inSeconds} s ${hito.rotulo}.'
+                                    : (incidente.textoAtiende ?? ''),
+                                style: texto.bodyMedium?.copyWith(color: tinta),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (error != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: Espacio.l),
+                        child: Text(
+                          error!,
+                          style: texto.bodyLarge?.copyWith(
+                            color: tinta,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
             ),
-          ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                Espacio.xl,
+                0,
+                Espacio.xl,
+                Espacio.xl,
+              ),
+              child: alreadyHandled
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (incidente.acknowledgedByName != null)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: Espacio.m),
+                            child: Semantics(
+                              liveRegion: true,
+                              child: Text(
+                                incidente.acknowledgedBy == miUid
+                                    ? 'Vas tú. El resto ya sabe que atiendes.'
+                                    : 'Va ${incidente.acknowledgedByName}. No necesitas ir.',
+                                textAlign: TextAlign.center,
+                                style: texto.headlineSmall?.copyWith(
+                                  color: tinta,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ),
+                        FilledButton(
+                          onPressed: onCerrar,
+                          style: FilledButton.styleFrom(
+                            backgroundColor: tinta,
+                            foregroundColor: nivel.color,
+                            minimumSize: const Size.fromHeight(64),
+                          ),
+                          child: const Text('Cerrar'),
+                        ),
+                      ],
+                    )
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        FilledButton.icon(
+                          onPressed: ocupada ? null : onAtender,
+                          style: FilledButton.styleFrom(
+                            backgroundColor: tinta,
+                            foregroundColor: nivel.color,
+                            minimumSize: const Size.fromHeight(76),
+                            textStyle: texto.headlineSmall,
+                          ),
+                          icon: ocupada
+                              ? SizedBox.square(
+                                  dimension: 22,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2.5,
+                                    color: nivel.color,
+                                  ),
+                                )
+                              : const Icon(Icons.directions_run, size: 30),
+                          label: const Text('Voy yo'),
+                        ),
+                        const SizedBox(height: Espacio.s),
+                        Text(
+                          'Al tocar «Voy yo», el resto sabe que tú atiendes.',
+                          textAlign: TextAlign.center,
+                          style: texto.bodySmall?.copyWith(color: tinta),
+                        ),
+                      ],
+                    ),
+            ),
+          ],
         ),
       ),
     );
   }
-
-  Widget _row(IconData icon, String label, String value) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 7),
-    child: Row(
-      children: [
-        Icon(icon, color: Colors.white),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Text(
-            '$label\n$value',
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 16,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ),
-      ],
-    ),
-  );
 }
