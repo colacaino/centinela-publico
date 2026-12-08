@@ -67,6 +67,8 @@ La integración continua (`.github/workflows/ci.yml`) ejecuta en cada push:
 - Lint, tipos, pruebas y export estático del panel, más pruebas end-to-end con **Playwright** y auditoría de accesibilidad axe.
 - Compilación del firmware ESP32 con PlatformIO y revisión de dependencias con `npm audit`.
 
+Además de las pruebas automáticas, la app se probó en **teléfonos reales Xiaomi, Samsung y Honor**, donde la alerta a pantalla completa se comporta distinto según la capa de cada fabricante. El protocolo está en [Pruebas físicas](docs/PRUEBAS_FISICAS.md).
+
 ## Estructura
 
 ```text

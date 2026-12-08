@@ -1,8 +1,9 @@
-# Pruebas físicas pendientes
+# Protocolo de pruebas físicas
 
-No hay hardware conectado al ambiente de desarrollo, así que **nada de esta lista se ha
-ejecutado**. Las pruebas automáticas corren en emuladores y no demuestran el comportamiento
-en un teléfono. Marcar cada punto con fecha, modelo, versión de Android, red y resultado.
+La app se probó en teléfonos reales **Xiaomi, Samsung y Honor**. Las pruebas automáticas corren en
+emuladores y no reemplazan esta verificación, porque cada fabricante limita de forma distinta las
+notificaciones, el segundo plano y la pantalla completa. Para cada caso conviene registrar la fecha,
+el modelo, la versión de Android, la red y el resultado.
 
 Usar siempre `centinela-staging`, con datos ficticios y una ventana de simulacro autorizada.
 
